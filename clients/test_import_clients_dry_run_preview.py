@@ -172,6 +172,30 @@ class ImportClientsPreviewNotesTests(TestCase):
         self.assertEqual(ClientNote.objects.count(), 1)
 
 
+class ImportClientsPreviewStringNotesTests(TestCase):
+    """The preview must count a Phorest string ``notes`` exactly as
+    the real run imports it: one note, deduped on re-preview."""
+
+    PAYLOAD = [{
+        "clientId": "cli-sn1", "firstName": "String",
+        "lastName": "Note", "mobile": "555-0400",
+        "notes": "Patch test done 3/25, no reaction.",
+    }]
+
+    def test_string_note_counted_and_never_written(self):
+        preview = _run_dry(self.PAYLOAD)["import_preview"]
+        self.assertEqual(preview["notes_would_create"], 1)
+        self.assertEqual(preview["notes_would_skip"], 0)
+        self.assertEqual(ClientNote.objects.count(), 0)
+        summary = _run_real(self.PAYLOAD)
+        self.assertEqual(summary["notes_created"], 1)
+        self.assertEqual(ClientNote.objects.count(), 1)
+        again = _run_dry(self.PAYLOAD)["import_preview"]
+        self.assertEqual(again["notes_would_create"], 0)
+        self.assertEqual(again["notes_would_skip"], 1)
+        self.assertEqual(ClientNote.objects.count(), 1)
+
+
 class ImportClientsPreviewNoWritesTests(TestCase):
     def test_dry_run_writes_nothing_explicitly(self):
         _run_real(FIXTURE)

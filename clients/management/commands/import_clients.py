@@ -47,8 +47,11 @@ with a blank ``external_id`` is skipped and counted, exactly like
 a Phorest record with no stable id. The Phorest shape keeps its
 original ``clientId`` (falling back to ``id``) behaviour.
 
-Notes (export shape): a record's ``notes`` list, when present, is
-imported as persistent client record notes (``ClientNote``).
+Notes: a record's ``notes``, when present, is imported as
+persistent client record notes (``ClientNote``). The export shape
+carries a list of note dicts; a Phorest record instead carries one
+plain string (its consultation/formula notes), which imports as a
+single note with that body and no author.
 Idempotency rule: a note is matched on (client, body, author_name)
 -- a re-import whose note has the same body and author for the
 same client creates no duplicate. ``ClientNote.created_at`` is
@@ -225,6 +228,23 @@ def _parse_dt(value, salon=None, stats=None):
             stats["naive_datetimes_made_aware"] = (
                 stats.get("naive_datetimes_made_aware", 0) + 1)
     return parsed
+
+
+def _note_dicts(raw_notes):
+    """Normalise a record's ``notes`` value to export-shape dicts.
+
+    The export shape carries a list of ``{body, author_name,
+    created_at}`` dicts. A Phorest record instead carries one plain
+    string (the client's consultation/formula notes): it becomes a
+    single note dict with that body and no author, so it flows
+    through the same create / match / count path as a list note.
+    Any other shape yields no notes.
+    """
+    if isinstance(raw_notes, str):
+        return [{"body": raw_notes}]
+    if isinstance(raw_notes, list):
+        return raw_notes
+    return []
 
 
 def _import_notes(salon, notes_by_external_id, stats):
@@ -532,8 +552,8 @@ def _build_import_preview(data, salon_name, salon=None):
             if defaults[flag]:
                 preview["opt_in_totals"][flag + "_true"] += 1
         planned[external_id] = {"external_id": external_id, **defaults}
-        notes = row.get("notes")
-        if isinstance(notes, list) and notes:
+        notes = _note_dicts(row.get("notes"))
+        if notes:
             seen = planned_notes.setdefault(external_id, set())
             for note in notes:
                 body = (str(note.get("body"))
@@ -707,8 +727,8 @@ class Command(BaseCommand):
                     # counted skip, never a silent True / opt-in.
                     stats["skipped"] += 1
                     continue
-                notes = row.get("notes")
-                if isinstance(notes, list) and notes:
+                notes = _note_dicts(row.get("notes"))
+                if notes:
                     notes_by_external_id.setdefault(
                         external_id, []).extend(notes)
                 current = existing.get(external_id)
