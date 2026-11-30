@@ -120,6 +120,10 @@
     </section>
   </div>
 
+  {% if not embed %}
+  <p class="book-note">Can't find a time that works? <a href="{% url 'webui:waitlist_join' %}">Join the waitlist</a> and we'll call you if a slot opens up.</p>
+  {% endif %}
+
   {{ availability|json_script:"bookAvailability" }}
   <script>
   /* The edge table: every way a guest can move through the

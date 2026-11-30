@@ -188,6 +188,62 @@ class TurnEntry(models.Model):
         return f"{self.guest_name} — {self.get_status_display()}"
 
 
+class WaitlistEntry(models.Model):
+    """One guest on the waitlist for a day they couldn't book.
+
+    A guest who can't get the slot they want leaves their name,
+    phone, service, an optional preferred stylist, and the date
+    they're hoping for. When an appointment on that date is
+    cancelled, the desk sees the matching entries on the day
+    book and offers the slot: ``offered`` records the offer,
+    ``booked`` the entry's landing as a real appointment (kept
+    on ``appointment``), ``left`` that the guest gave up, and
+    ``expired`` that the date passed unbooked. No messaging
+    happens here — the desk makes the call; this is the list
+    they work from. Order is arrival order, like the turn queue.
+    """
+
+    class Status(models.TextChoices):
+        WAITING = "waiting", "Waiting"
+        OFFERED = "offered", "Offered"
+        BOOKED = "booked", "Booked"
+        EXPIRED = "expired", "Expired"
+        LEFT = "left", "Left"
+
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="waitlist_entries"
+    )
+    guest_name = models.CharField(max_length=200)
+    phone = models.CharField(max_length=40, blank=True)
+    service = models.ForeignKey(
+        Service, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="waitlist_entries"
+    )
+    preferred_staff = models.ForeignKey(
+        StaffMember, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="waitlist_entries_preferred"
+    )
+    target_date = models.DateField()
+    # The day-book appointment this entry became when the desk
+    # booked the offered slot. NULL while the entry is only a
+    # waitlist entry; set exactly once, by the Book action.
+    appointment = models.ForeignKey(
+        Appointment, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="waitlist_entries"
+    )
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.WAITING
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at"]
+
+    def __str__(self):
+        return f"{self.guest_name} — {self.get_status_display()}"
+
+
 class AppointmentNote(models.Model):
     """An appointment-only note.
 

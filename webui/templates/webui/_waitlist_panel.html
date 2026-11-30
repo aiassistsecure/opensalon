@@ -1,0 +1,33 @@
+<section class="turnboard" aria-label="Waitlist">
+  <div class="turnboard-head">
+    <div class="turnboard-title">WAITLIST <span class="turnboard-sub">Hoping for {{ waitlist_panel.day|date:"l, F j" }}</span></div>
+  </div>
+
+  <div class="turnboard-queue">
+    <div class="turnboard-k">Waiting &amp; offered · {{ waitlist_panel.rows|length }}</div>
+    {% for row in waitlist_panel.rows %}
+    <div class="turn-row">
+      <span class="turn-pos">{{ forloop.counter }}</span>
+      <span class="pill pill-turn">{{ row.status_label }}</span>
+      <span class="turn-guest">{{ row.entry.guest_name }}</span>
+      <span class="turn-meta">{% if row.service_name %}{{ row.service_name }}{% else %}Any service{% endif %}{% if row.preferred_name %} · prefers {{ row.preferred_name }}{% endif %}{% if row.entry.phone %} · {{ row.entry.phone }}{% endif %} · joined {{ row.joined_label }}</span>
+      <span class="turn-actions">
+        {% for a in row.actions %}<form method="post" action="{% url 'webui:daybook_waitlist_action' row.entry.pk %}">{% csrf_token %}<input type="hidden" name="action" value="{{ a.key }}"><button type="submit" class="btn-ghost turn-btn">{{ a.label }}</button></form>{% endfor %}
+        <form method="post" action="{% url 'webui:daybook_waitlist_action' row.entry.pk %}">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="book">
+          <select name="staff" aria-label="Stylist">
+            {% for member in waitlist_panel.staff %}
+            <option value="{{ member.pk }}" {% if row.entry.preferred_staff_id == member.pk %}selected{% endif %}>{{ member.display_name }}</option>
+            {% endfor %}
+          </select>
+          <input type="time" name="time" required aria-label="Start time">
+          <button type="submit" class="btn-ghost turn-btn">Book</button>
+        </form>
+      </span>
+    </div>
+    {% empty %}
+    <p class="turn-empty">Nobody is waiting for this day.</p>
+    {% endfor %}
+  </div>
+</section>

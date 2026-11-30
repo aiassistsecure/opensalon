@@ -34,6 +34,7 @@ urlpatterns = [
     path("daybook/checkout/", views.day_book_checkout, name="daybook_checkout"),
     path("daybook/turns/call-next/", views.day_book_turn_call_next, name="daybook_turn_call_next"),
     path("daybook/turns/<int:entry_id>/action/", views.day_book_turn_action, name="daybook_turn_action"),
+    path("daybook/waitlist/<int:entry_id>/action/", views.day_book_waitlist_action, name="daybook_waitlist_action"),
     path("clock/status/", views.clock_status, name="clock_status"),
     path("signin/", views.sign_in, name="sign_in"),
     path("signin/pin/", views.sign_in_pin, name="sign_in_pin"),
@@ -73,4 +74,6 @@ urlpatterns = [
     path("book/embed/done/", views.book_done_embed, name="book_done_embed"),
     path("join/", views.turn_join_page, name="turn_join"),
     path("join/done/", views.turn_join_done, name="turn_join_done"),
+    path("book/waitlist/", views.waitlist_join_page, name="waitlist_join"),
+    path("book/waitlist/done/", views.waitlist_join_done, name="waitlist_join_done"),
 ]
