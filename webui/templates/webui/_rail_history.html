@@ -1,0 +1,9 @@
+{% for h in history %}
+<div class="hrow">
+  <span class="hrow-date">{{ h.date_label }} · {{ h.time_label }}</span>
+  <span class="hrow-svc">{{ h.service }}</span>
+  <span class="hrow-meta">{{ h.stylist }} · {{ h.status_label }}</span>
+</div>
+{% empty %}
+<p class="rail-empty">No appointments on file.</p>
+{% endfor %}

@@ -39,7 +39,9 @@ from django.views.decorators.http import require_POST
 
 from bookings.availability import _tz
 from bookings.daybook import blocks_for_day as feed_blocks_for_day
-from bookings.daybook import sale_state_from, sale_states_for_day
+from bookings.daybook import (
+    day_appointments, load_day_appointments, sale_state_from, sale_states_for_day,
+)
 from bookings.models import (
     Appointment, AppointmentNote, Break, TurnEntry, WaitlistEntry,
 )
@@ -293,9 +295,8 @@ def _day_book_context(request, *, light=False, kit=None):
     them down (members, prices, the day's rows, client
     aggregates) instead of every day re-scanning for them — on
     a scan-priced store each avoided pass is real time. ``light``
-    skips the rail-only reads (notes, history, payloads) for
-    callers that need blocks and facts, not cards: the week
-    pack's non-anchor days.
+    skips detail rail reads for the day pack, which carries blocks
+    and summary facts.
     """
     kit = kit or {}
     salon = kit.get("salon") or Salon.objects.order_by("id").first()
@@ -373,45 +374,21 @@ def _day_book_context(request, *, light=False, kit=None):
             kit["prices"] if "prices" in kit else _price_lookup(salon)
         )
         if "day_appts" in kit:
-            day_appts = list(kit["day_appts"])
+            day_appts = kit["day_appts"]
         else:
-            # Midnight bounds — the feed's own. The day's rows
-            # are fetched once and shared by the grid, the rail
-            # and the pack; the visible 8–20 window stays a
-            # rendering choice, and an appointment outside it is
-            # still a real appointment with a real card (before
-            # this, one at 7am had a block but no payload and
-            # priced as unpriced).
-            midnight = datetime.datetime.combine(
-                day, datetime.time.min, tzinfo=tz
-            )
-            day_appts = list(
-                Appointment.objects.filter(
-                    staff_member__in=members,
-                    start__lt=midnight + datetime.timedelta(days=1),
-                    end__gt=midnight,
-                )
-                .exclude(status=Appointment.Status.CANCELLED)
-                .select_related(
-                    "client", "staff_member", "staff_member__staff_level",
-                    "service", "service__category"
-                )
-                .order_by("start")
-            )
+            midnight = datetime.datetime.combine(day, datetime.time.min, tzinfo=tz)
+            day_appts = load_day_appointments(day_appointments(
+                members, midnight, midnight + datetime.timedelta(days=1)
+            ))
         # The feed renders the SAME rows: hand them over instead
         # of letting it scan the appointments table a second time.
         feed = {
             c.staff_member_id: c
-            for c in feed_blocks_for_day(salon, day, appointments=day_appts)
+            for c in feed_blocks_for_day(
+                salon, day, appointments=day_appts, members=members
+            )
         }
         appt_by_id = {a.pk: a for a in day_appts}
-        # Held deposits for the day's appointments, one pass:
-        # money already taken toward these visits, so a card can
-        # show what a guest has on file before the till opens.
-        from checkout.deposits import available_by_appointment
-
-        deposit_by_appt = available_by_appointment(day_appts)
-
         def amount_for(appt):
             return _amount_for(appt, prices, base_level_id)
 
@@ -450,17 +427,18 @@ def _day_book_context(request, *, light=False, kit=None):
                 .annotate(n=Count("id"), first=Min("start"))
             }
         )
-        visit_counts = {cid: row["n"] for cid, row in aggregates.items()}
         first_days = {
             cid: row["first"].astimezone(tz).date()
             for cid, row in aggregates.items()
         }
-        # Rail-only reads: light callers (the pack's non-anchor
-        # days) never render a card, so they never pay for them.
+        # Rail-only reads: the pack never renders a card.
         client_notes = {}
         appt_notes = {}
-        history = {}
         if not light:
+            from checkout.deposits import available_by_appointment
+
+            deposit_by_appt = available_by_appointment(day_appts)
+            visit_counts = {cid: row["n"] for cid, row in aggregates.items()}
             for note in ClientNote.objects.filter(
                 client_id__in=client_ids
             ).order_by("-created_at"):
@@ -473,20 +451,6 @@ def _day_book_context(request, *, light=False, kit=None):
                 appt_notes.setdefault(note.appointment_id, []).append(
                     {"id": note.pk, "body": note.body}
                 )
-            # The rail shows a client's SIX most recent visits,
-            # so six per client is all the page may fetch: one
-            # bounded query per client on the day. The unbounded
-            # read this replaces dragged every past visit of
-            # every guest on the day into every page load — with
-            # the full imported history that was thousands of
-            # rows a load, and the day book froze under it.
-            for cid in client_ids:
-                for appt in (
-                    Appointment.objects.filter(client_id=cid)
-                    .select_related("staff_member", "service")
-                    .order_by("-start")[:6]
-                ):
-                    history.setdefault(cid, []).append(appt)
 
         def rail_payload(appt):
             visit = visits[appt.pk]
@@ -518,6 +482,7 @@ def _day_book_context(request, *, light=False, kit=None):
             )
             return {
                 "id": appt.pk,
+                "history_url": reverse("webui:daybook_history", args=[appt.pk]),
                 "time_label": (
                     f"{_fmt_time(appt.start.astimezone(tz).time())} – "
                     f"{_fmt_time(appt.end.astimezone(tz).time())}"
@@ -579,16 +544,6 @@ def _day_book_context(request, *, light=False, kit=None):
                 "salon_name": salon.name,
                 "appt_notes": appt_notes.get(appt.pk, []),
                 "client_notes": client_notes.get(client.pk, []),
-                "history": [
-                    {
-                        "date_label": _fmt_date_label(h.start.astimezone(tz)),
-                        "time_label": _fmt_time(h.start.astimezone(tz).time()),
-                        "service": h.service.name if h.service else h.service_name,
-                        "stylist": h.staff_member.display_name,
-                        "status_label": _STATUS_LABELS.get(h.status, h.status),
-                    }
-                    for h in history.get(client.pk, [])[:6]
-                ],
             }
 
         # The roster book's instance layer: an override rules its
@@ -1268,11 +1223,50 @@ def day_book(request):
 def day_book_fragment(request):
     """The day book's content without the app chrome.
 
-    The client's hot range fetches one of these per date and caches
-    it, so moving between days renders from memory — no server
-    round-trip stands between a tap and the paint.
+    The client fetches this when the desk selects a new day or
+    refreshes the current day.
     """
     return render(request, "webui/_daybook_main.html", _day_book_context(request))
+
+
+def day_book_history(request, appointment_id):
+    """Render the selected guest's six most recent appointments on demand."""
+    salon = _first_salon()
+    if salon is None:
+        return HttpResponseNotFound("no such appointment")
+    staff = dict(StaffMember.objects.filter(salon=salon).values_list("pk", "active"))
+    active_staff_ids = [member_id for member_id, active in staff.items() if active]
+    client_id = (
+        Appointment.objects.filter(pk=appointment_id, staff_member_id__in=active_staff_ids)
+        .exclude(status=Appointment.Status.CANCELLED)
+        .values_list("client_id", flat=True)
+        .first()
+    )
+    if client_id is None or not Client.objects.filter(pk=client_id, salon=salon).exists():
+        return HttpResponseNotFound("no such appointment")
+    tz = _tz(salon)
+    appointments = (
+        Appointment.objects.filter(client_id=client_id, staff_member_id__in=staff)
+        .only("staff_member", "service", "service_name", "start", "status")
+        .prefetch_related("staff_member", "service")
+        .order_by("-start", "-pk")[:6]
+    )
+    history = []
+    for appointment in appointments:
+        local_start = appointment.start.astimezone(tz)
+        history.append({
+            "date_label": _fmt_date_label(local_start),
+            "time_label": _fmt_time(local_start.time()),
+            "service": (
+                appointment.service.name if appointment.service_id
+                else appointment.service_name
+            ),
+            "stylist": appointment.staff_member.display_name,
+            "status_label": appointment.get_status_display(),
+        })
+    response = render(request, "webui/_rail_history.html", {"history": history})
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @require_POST
@@ -2987,19 +2981,17 @@ def day_book_pack(request):
         .select_related("staff_level")
         .prefetch_related("roster_patterns")
     )
-    in_range = Appointment.objects.filter(
-        staff_member_id__in=[m.pk for m in members],
-        start__lt=range_end,
-        end__gt=range_start,
-    ).exclude(status=Appointment.Status.CANCELLED)
+    in_range = day_appointments(members, range_start, range_end)
     # One aggregate pass answers the stamp: how many rows the
     # pack would carry, and the freshest write among them. A
     # write outside the packed day cannot change this pack,
     # so it no longer invalidates it either.
-    stats = in_range.aggregate(n=Count("id"), m=Max("updated_at"))
-    version = f"{stats['n']}:{(stats['m'].isoformat() if stats['m'] else '')}"
-    if request.GET.get("stamp") and request.GET.get("stamp") == version:
-        return JsonResponse({"changed": False, "version": version})
+    stamp = request.GET.get("stamp")
+    if stamp:
+        stats = in_range.aggregate(n=Count("id"), m=Max("updated_at"))
+        version = _day_pack_version(stats["n"], stats["m"])
+        if stamp == version:
+            return JsonResponse({"changed": False, "version": version})
     # Pack v2: the day's entries are lifted from the day book's
     # own context builder, so the pack can never disagree with
     # the page about a block, a price, or a visit — same
@@ -3010,16 +3002,9 @@ def day_book_pack(request):
     # sturdy-composition contract.
     import types
 
-    # The day's rows are fetched ONCE, with their joins, and
-    # handed to the context as kit — members, prices, and one
-    # aggregate pass over the day's clients are computed here,
-    # once. The context's own per-day reads (the day's
-    # overrides and breaks) stay bounded to this one day.
-    day_appts = list(
-        in_range.select_related(
-            "client", "staff_member", "staff_member__staff_level",
-            "service", "service__category"
-        ).order_by("start")
+    day_appts = load_day_appointments(in_range)
+    version = _day_pack_version(
+        len(day_appts), max((row.updated_at for row in day_appts), default=None)
     )
     client_ids = {row.pk: row.client_id for row in day_appts}
     day_client_ids = {row.client_id for row in day_appts}
@@ -3047,6 +3032,7 @@ def day_book_pack(request):
     }
     ctx = _day_book_context(
         types.SimpleNamespace(GET={"date": anchor.isoformat()}),
+        light=True,
         kit=kit,
     )
     tiles = []
@@ -3096,9 +3082,7 @@ def day_book_pack(request):
             "initials": _initials(m.display_name),
             "level": m.staff_level.name if m.staff_level_id else "",
         }
-        for m in StaffMember.objects.filter(salon=salon, active=True)
-        .select_related("staff_level")
-        .order_by("display_name")
+        for m in members
     ]
     return JsonResponse(
         {
@@ -3111,6 +3095,10 @@ def day_book_pack(request):
             "anchor": anchor_extra,
         }
     )
+
+
+def _day_pack_version(count, newest):
+    return f"{count}:{newest.isoformat() if newest else ''}"
 
 
 def _level_rank(level):
