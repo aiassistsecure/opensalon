@@ -131,7 +131,13 @@
           }).join("") + "</div>" +
           '<p class="rail-hint">Drag to move · Arrow keys nudge 5 min, ←/→ switch stylist · Ctrl+Z undoes a move.</p>'
         : "") +
-      ((d.status === "in_service" && d.stack_price_label)
+      /* The till door (Mark, 2026-11-30): checkout is offered
+         from booking on — after check-in, or anytime, prepay
+         included. The endpoint still refuses a visit that
+         holds a completed or no-show appointment; the card
+         simply stops hiding the door from the states that can
+         legally settle. */
+      ((SETTLEABLE_STATUSES[d.status] && d.stack_price_label)
         ? '<div class="rail-till"><div class="stack-head"><span>Till</span></div>' +
           '<div class="rail-actions"><button type="button" class="btn-grad grow" data-checkout data-appt="' +
           esc(d.id) + '">Checkout · ' + esc(d.stack_price_label) + "</button></div></div>"
@@ -153,6 +159,22 @@
     in_service: "In service", completed: "Completed",
     cancelled: "Cancelled", no_show: "No show",
   };
+
+  /* The statuses whose visit can legally settle at the till:
+     the checkout endpoint's own law (it refuses only visits
+     holding a completed or no-show appointment). */
+  var SETTLEABLE_STATUSES = {
+    booked: true, confirmed: true, arrived: true, in_service: true,
+  };
+
+  /* The till's class on a block, from the entry's sale state:
+     an open sale greys the block (at checkout), a settled one
+     greens it (finalized) — the color language's money half. */
+  function saleClassOf(entry) {
+    if (entry.sale_state === "open") return "st-checkout";
+    if (entry.sale_state === "finalized") return "st-finalized";
+    return "";
+  }
 
   function initialsOf(name) {
     var parts = String(name || "").trim().split(/\s+/).filter(Boolean);
@@ -1330,6 +1352,12 @@
       el.classList.add("st-" + entry.status);
       el.dataset.status = entry.status;
     }
+    var saleClass = saleClassOf(entry);
+    if (el.dataset.saleClass !== saleClass) {
+      if (el.dataset.saleClass) el.classList.remove(el.dataset.saleClass);
+      if (saleClass) el.classList.add(saleClass);
+      el.dataset.saleClass = saleClass;
+    }
     el.classList.toggle("is-new", !!entry.is_new);
     var newChip = el.querySelector(".b-new");
     if (newChip) newChip.style.display = entry.is_new ? "" : "none";
@@ -1378,8 +1406,10 @@
      a new appointment without rebuilding the page. */
   function renderBlock(entry) {
     var el = document.createElement("article");
+    var saleClass = saleClassOf(entry);
     el.className = "appt-block cat-" + entry.cat + " status-" + entry.status +
       " st-" + entry.status +
+      (saleClass ? " " + saleClass : "") +
       (entry.is_new ? " is-new" : "") + (entry._born ? " b-born" : "") + (entry.provisional ? " b-prov" : "");
     /* The birth motion plays once: the flag is spent as the
        block is built, so later repaints stand still. */
@@ -1389,6 +1419,7 @@
     el.dataset.appt = String(entry.id);
     el.dataset.cat = entry.cat;
     el.dataset.status = entry.status;
+    el.dataset.saleClass = saleClass;
     el.innerHTML =
       '<div class="b-top"><span class="b-time"></span>' +
       '<span class="b-new" style="display:none">New</span>' +

@@ -165,3 +165,92 @@ class DaybookContextTests(DaybookTestCase):
     def test_context_column_without_roster_has_empty_breaks(self):
         context = daybook_context(self.salon, MONDAY)
         self.assertEqual(context["columns"][0]["breaks"], [])
+
+
+class SaleStateTests(DaybookTestCase):
+    """The block's till story (Mark's color language, 2026-11-30):
+    "" with no sale, "open" while a sale for the visit sits at
+    the till, "finalized" once it settles — read off the day's
+    sales for the client, never off the appointment's status."""
+
+    def _sale(self, status, service="svc", description="Haircut"):
+        from decimal import Decimal
+
+        from checkout.models import Sale, SaleItem
+
+        sale = Sale.objects.create(
+            salon=self.salon, client=self.client, status=status
+        )
+        # The till writes on the day it serves: stamp the sale
+        # into the appointment's day, as a real checkout does.
+        Sale.objects.filter(pk=sale.pk).update(created_at=at(MONDAY, 12))
+        SaleItem.objects.create(
+            sale=sale,
+            kind=SaleItem.Kind.SERVICE,
+            service=self.service if service == "svc" else None,
+            description=description,
+            unit_price=Decimal("45.00"),
+        )
+        return sale
+
+    def _block(self, **kw):
+        self._appt(11, 12, **kw)
+        (column,) = blocks_for_day(self.salon, MONDAY)
+        (block,) = column.blocks
+        return block
+
+    def test_no_sale_no_state(self):
+        self.assertEqual(self._block().sale_state, "")
+
+    def test_open_sale_is_at_checkout(self):
+        from checkout.models import Sale
+
+        self._sale(Sale.Status.OPEN)
+        self.assertEqual(self._block().sale_state, "open")
+
+    def test_completed_sale_is_finalized(self):
+        from checkout.models import Sale
+
+        self._sale(Sale.Status.COMPLETED)
+        self.assertEqual(self._block().sale_state, "finalized")
+
+    def test_voided_sale_speaks_for_nothing(self):
+        from checkout.models import Sale
+
+        self._sale(Sale.Status.VOIDED)
+        self.assertEqual(self._block().sale_state, "")
+
+    def test_finalized_outranks_open(self):
+        from checkout.models import Sale
+
+        self._sale(Sale.Status.OPEN)
+        self._sale(Sale.Status.COMPLETED)
+        self.assertEqual(self._block().sale_state, "finalized")
+
+    def test_another_clients_sale_does_not_speak(self):
+        from checkout.models import Sale
+
+        self._sale(Sale.Status.COMPLETED)
+        other = Client.objects.create(
+            salon=self.salon, first_name="Other", last_name="Guest"
+        )
+        appt = Appointment.objects.create(
+            client=other, staff_member=self.staff, service=self.service,
+            start=at(MONDAY, 13), end=at(MONDAY, 14),
+        )
+        (column,) = blocks_for_day(self.salon, MONDAY)
+        block = next(b for b in column.blocks if b.appointment_id == appt.pk)
+        self.assertEqual(block.sale_state, "")
+
+    def test_snapshot_name_matches_a_serviceless_line(self):
+        from checkout.models import Sale
+
+        self._sale(Sale.Status.COMPLETED, service=None)
+        appt = Appointment.objects.create(
+            client=self.client, staff_member=self.staff, service=None,
+            service_name="Haircut",
+            start=at(MONDAY, 11), end=at(MONDAY, 12),
+        )
+        (column,) = blocks_for_day(self.salon, MONDAY)
+        block = next(b for b in column.blocks if b.appointment_id == appt.pk)
+        self.assertEqual(block.sale_state, "finalized")

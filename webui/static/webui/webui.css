@@ -1653,14 +1653,20 @@ body.side-collapsed .account-card { display: none; }
 }
 .myday-row .grow { flex: 1; }
 
-/* ---- graph status faces (founder, 2026-11-02) ----
+/* ---- graph status faces (founder, 2026-11-02; the full
+   color language, Mark, 2026-11-30) ----
    The st- classes ride next to the older status- wash and
-   state the two moments the room must read at a glance.
+   state the moments the room must read at a glance.
    Checked in: a DIFFERENT COLOR and a HIGHLIGHT — warm gold
-   face, gold ring — she is in the building. Checked out
-   (paid): GREEN, no mistaking a settled visit. These rules
-   come after the page-light status washes so the founder's
-   faces win on the day book itself. */
+   face, gold ring — she is in the building. In service keeps
+   the gold family, deeper: the chair is working. No-show is
+   RED — the block stays on the book and tells on itself. At
+   checkout (a sale open at the till) the block goes GREY;
+   when the transaction finalizes it turns GREEN, no
+   mistaking a settled visit. The till faces come last: the
+   money story outranks the arrival story on the same block.
+   These rules come after the page-light status washes so
+   the faces win on the day book itself. */
 .appt-block.st-arrived {
   background: linear-gradient(150deg, #f3d67c, #e0b34a);
   border-color: #a97c1f; border-left-color: #a97c1f;
@@ -1681,6 +1687,55 @@ body.side-collapsed .account-card { display: none; }
   border-color: #20703c; border-left-color: #20703c;
 }
 .page-light .appt-block.st-completed {
+  background-image:
+    linear-gradient(180deg, rgba(255, 255, 255, .35), rgba(255, 255, 255, 0) 46%),
+    linear-gradient(150deg, #7cc78d, #43a35f);
+  background-color: #43a35f;
+  border-color: #2e7d46; border-left-color: #2e7d46;
+  opacity: 1;
+}
+.appt-block.st-in_service {
+  background: linear-gradient(150deg, #f0bc4e, #d19426);
+  border-color: #96690f; border-left-color: #96690f;
+  box-shadow: 0 0 0 2px rgba(209, 148, 38, .9),
+    0 0 22px rgba(209, 148, 38, .5), 0 4px 16px rgba(0, 0, 8, .35);
+}
+.page-light .appt-block.st-in_service {
+  background-image:
+    linear-gradient(180deg, rgba(255, 255, 255, .5), rgba(255, 255, 255, 0) 46%),
+    linear-gradient(150deg, #f6d67c, #e3aa3c);
+  border-color: #a97c1f; border-left-color: #96690f;
+  box-shadow: 0 0 0 2px rgba(169, 124, 31, .85),
+    0 0 20px rgba(201, 162, 39, .45), 0 3px 10px rgba(96, 76, 24, .12);
+  opacity: 1;
+}
+.appt-block.st-no_show {
+  background: linear-gradient(150deg, #e05252, #b02a2a);
+  border-color: #7e1d1d; border-left-color: #7e1d1d;
+}
+.page-light .appt-block.st-no_show {
+  background-image:
+    linear-gradient(180deg, rgba(255, 255, 255, .45), rgba(255, 255, 255, 0) 46%),
+    linear-gradient(150deg, #f6c1c1, #eda3a3);
+  border-color: #c04545; border-left-color: #a02c2c;
+  opacity: 1;
+}
+.appt-block.st-checkout {
+  background: linear-gradient(150deg, #9aa1ad, #6e757f);
+  border-color: #565d66; border-left-color: #565d66;
+}
+.page-light .appt-block.st-checkout {
+  background-image:
+    linear-gradient(180deg, rgba(255, 255, 255, .5), rgba(255, 255, 255, 0) 46%),
+    linear-gradient(150deg, #e3e1dc, #cfccc4);
+  border-color: #a8a49a; border-left-color: #8a857a;
+  opacity: 1;
+}
+.appt-block.st-finalized {
+  background: linear-gradient(150deg, #57b96a, #2f8f4e);
+  border-color: #20703c; border-left-color: #20703c;
+}
+.page-light .appt-block.st-finalized {
   background-image:
     linear-gradient(180deg, rgba(255, 255, 255, .35), rgba(255, 255, 255, 0) 46%),
     linear-gradient(150deg, #7cc78d, #43a35f);

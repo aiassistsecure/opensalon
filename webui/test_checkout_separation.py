@@ -5,11 +5,18 @@ The plumbing was separated first — a status flip never settles a
 visit — but the rail still stacked one big gradient Checkout
 button directly under the Check In button, offered from the
 moment of booking. That is the connection the desk felt. The
-law now: the rail's till exists only once the visit is IN
-SERVICE, in its own Till section behind a divider. Arrival
-(booked / confirmed / arrived) offers arrival actions only;
-settling early remains possible at the POS, never tangled
-into the arrival card.
+law then: the rail's till exists only once the visit is IN
+SERVICE, in its own Till section behind a divider.
+
+Mark's ruling, 2026-11-30, supersedes the gating, not the
+separation: "I should be able to checkout a guest after they've
+been checked in — or anytime really — sometimes they prepay."
+The till door now stands for every status whose visit can
+legally settle — booked, confirmed, arrived, in service — still
+in its own Till section, still a separate step from check-in:
+a status flip never settles, and the endpoint still refuses a
+visit holding a completed or no-show appointment. Completed
+and no-show cards carry no till.
 """
 import datetime
 from decimal import Decimal
@@ -70,13 +77,19 @@ class RailSeparationTests(TestCase):
     def _page(self):
         return self.client.get(self.daybook_url).content.decode()
 
-    def test_booked_rail_has_no_checkout_button(self):
+    def test_booked_rail_offers_checkout_prepay(self):
         self._book("booked")
-        self.assertNotIn(CHECKOUT_BTN, self._page())
+        page = self._page()
+        self.assertIn(CHECKOUT_BTN, page)
+        self.assertIn("Checkout · $50", page)
 
-    def test_arrived_rail_has_no_checkout_button(self):
+    def test_confirmed_rail_offers_checkout(self):
+        self._book("confirmed")
+        self.assertIn(CHECKOUT_BTN, self._page())
+
+    def test_arrived_rail_offers_checkout(self):
         self._book("arrived")
-        self.assertNotIn(CHECKOUT_BTN, self._page())
+        self.assertIn(CHECKOUT_BTN, self._page())
 
     def test_in_service_rail_has_the_till(self):
         self._book("in_service")
@@ -89,6 +102,10 @@ class RailSeparationTests(TestCase):
         self._book("completed")
         self.assertNotIn(CHECKOUT_BTN, self._page())
 
+    def test_no_show_rail_has_no_checkout_button(self):
+        self._book("no_show")
+        self.assertNotIn(CHECKOUT_BTN, self._page())
+
 
 class RailSeparationJsTests(TestCase):
     def setUp(self):
@@ -98,12 +115,16 @@ class RailSeparationJsTests(TestCase):
             root / "templates" / "webui" / "_daybook_main.html"
         ).read_text()
 
-    def test_client_rail_gates_checkout_to_in_service(self):
-        self.assertIn('d.status === "in_service" && d.stack_price_label', self.js)
-        self.assertNotIn(
-            '["booked", "confirmed", "arrived", "in_service"].indexOf(d.status)',
+    def test_client_rail_offers_checkout_to_settleable_statuses(self):
+        # The client rail mirrors the server rail's door: the
+        # settleable set (booked / confirmed / arrived /
+        # in_service) plus a priced stack, nothing else.
+        self.assertIn("SETTLEABLE_STATUSES[d.status] && d.stack_price_label", self.js)
+        self.assertIn(
+            "booked: true, confirmed: true, arrived: true, in_service: true",
             self.js,
         )
+        self.assertNotIn('d.status === "in_service" && d.stack_price_label', self.js)
         self.assertIn("rail-till", self.js)
 
     def test_no_click_can_climb_to_a_checkout_that_is_not_there(self):
