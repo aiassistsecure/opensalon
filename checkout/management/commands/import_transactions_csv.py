@@ -65,6 +65,32 @@ Mapping — only what the source truly carries:
 * Tips are not imported: the export's tip columns carry
   no itemised values, and core sales have no tips field.
 
+Write path (the ``import_clients`` pattern): each transaction
+is first planned in memory — the sale, its items and its
+payments built as unsaved instances, the tender split taken
+over the in-memory line total the dry-run twin already
+computes — and plans are flushed in batches. A flush writes
+the batch's sales, then their items, then their payments,
+each as one multi-row insert via base-class
+``QuerySet.bulk_create`` (the StrictConstraints guard's own
+``super()`` write, called directly, skipping its per-instance
+``validate_constraints()``). That skip is caller-validated,
+not casual: the caller has already proven every planned sale
+is new — its transaction id is absent from a complete preload
+of the salon's payment references — so the validation's
+per-row reads would only re-ask what the preload already
+answered. On NEDB that per-row round-trip chain — a create,
+a created_at update, a save per item, a create per payment
+for every transaction — was the throughput wall. The batch
+path needs the sale ids the insert returns, so it runs only
+when the backend reports ``can_return_rows_from_bulk_insert``;
+on a backend that cannot, or when a batch statement is
+refused, the flush falls back to the per-row write for the
+affected plans, so such a backend still imports correctly,
+just slower. A plan is counted (and its transaction id
+recorded as known) only once it has been applied whole, so
+the summary counts are the counts of what actually landed.
+
 The files live outside the repo and stay there: the
 command takes the path as an argument and commits
 no data. Run summary follows the import_salon_data
@@ -94,10 +120,12 @@ from collections import defaultdict
 from datetime import datetime, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models.query import QuerySet
 
 from catalog.models import Product
 from checkout.models import Payment, Sale, SaleItem
@@ -173,6 +201,16 @@ def _transaction_when(row, tz):
         except ValueError:
             continue
     return datetime.combine(day, wall, tzinfo=tz)
+
+
+class _PlannedSale(NamedTuple):
+    """One transaction's write plan: unsaved sale/items/payments."""
+    txn_id: str
+    sale: Sale
+    items: list
+    payments: list
+    when: datetime
+    is_refund: bool
 
 
 class Command(BaseCommand):
@@ -297,8 +335,13 @@ class Command(BaseCommand):
                 indent=2, sort_keys=True))
 
         total_transactions = len(transactions)
+        pending = []
         for index, (txn_id, rows) in enumerate(transactions.items(), start=1):
             if index % 250 == 0:
+                # Flush before the heartbeat so its sales_created
+                # count is the count of sales actually written,
+                # exactly as the per-row loop reported it.
+                self._flush_pending(pending, stats, known_refs)
                 self.stderr.write(
                     f"IMPORTING {index}/{total_transactions} transactions "
                     f"— sales_created={stats['sales_created']} so far"
@@ -329,10 +372,12 @@ class Command(BaseCommand):
                         tz, txn_id, live, revenue, clients, stats,
                     )
                 else:
-                    self._import_transaction(
+                    pending.append(self._plan_transaction(
                         salon, tz, txn_id, live, revenue,
                         clients, services, products, stats,
-                    )
+                    ))
+                    if len(pending) >= 200:
+                        self._flush_pending(pending, stats, known_refs)
             except Exception as exc:  # one bad transaction
                 # never aborts the import — it is counted,
                 # named, and left for a later re-run.
@@ -341,7 +386,9 @@ class Command(BaseCommand):
                     f"FAILED transaction {txn_id}: {exc}"
                 )
                 continue
-            known_refs.add(txn_id)
+            if options["dry_run"]:
+                known_refs.add(txn_id)
+        self._flush_pending(pending, stats, known_refs)
 
         self.stdout.write("IMPORT_SUMMARY " + json.dumps(
             {
@@ -401,63 +448,197 @@ class Command(BaseCommand):
         if is_refund:
             stats["refund_sales"] += 1
 
-    def _import_transaction(self, salon, tz, txn_id, live, revenue,
-                            clients, services, products, stats):
+    def _plan_transaction(self, salon, tz, txn_id, live, revenue,
+                          clients, services, products, stats):
+        """Build one transaction's write plan in memory; write nothing.
+
+        The plan is the sale, its items and its payments as
+        unsaved instances, linked to the (unsaved) sale — the
+        flush assigns the sale its id and the items/payments
+        follow it. The tender split is taken over the in-memory
+        line total, the same arithmetic ``_count_transaction``
+        (and the stored sale's ``total`` property) performs:
+        ``quantity * unit_price - discount`` per revenue row.
+        A bad moment raises here, before anything is written,
+        exactly as it did when the write was per-row.
+        """
         first = live[0]
         is_refund = (first.get("purchase_type") or "").strip() == "REFUND"
         client = clients.get((first.get("client_id") or "").strip())
         if client is None:
             stats["clients_unmatched"] += 1
         when = _transaction_when(first, tz)
-        with transaction.atomic():
-            sale = Sale.objects.create(
-                salon=salon,
-                client=client,
-                status=Sale.Status.COMPLETED,
-                completed_at=when,
+        sale = Sale(
+            salon=salon,
+            client=client,
+            status=Sale.Status.COMPLETED,
+            completed_at=when,
+        )
+        items = []
+        total = Decimal("0")
+        for row in revenue:
+            kind = REVENUE_KINDS[(row.get("item_type") or "").strip()]
+            quantity, unit_price, discount = _line_values(row)
+            total += quantity * unit_price - discount
+            item = SaleItem(
+                sale=sale,
+                kind=kind,
+                description=(row.get("description") or "").strip()[:200],
+                quantity=quantity,
+                unit_price=unit_price,
+                discount_amount=discount,
             )
-            # created_at is auto_now_add; the sale happened at
-            # the source moment, not at import time, and day
-            # attribution falls back to created_at — set it
-            # directly so the record tells the truth.
-            Sale.objects.filter(pk=sale.pk).update(created_at=when)
-            sale.created_at = when
-            for row in revenue:
-                kind = REVENUE_KINDS[(row.get("item_type") or "").strip()]
-                quantity, unit_price, discount = _line_values(row)
-                item = SaleItem(
-                    sale=sale,
-                    kind=kind,
-                    description=(row.get("description") or "").strip()[:200],
-                    quantity=quantity,
-                    unit_price=unit_price,
-                    discount_amount=discount,
+            if kind == SaleItem.Kind.SERVICE:
+                item.service = services.get(
+                    (row.get("service_id") or "").strip()
                 )
-                if kind == SaleItem.Kind.SERVICE:
-                    item.service = services.get(
-                        (row.get("service_id") or "").strip()
-                    )
-                else:
-                    item.product = products.get(
-                        (row.get("product_id") or "").strip()
-                    )
-                item.save()
-                stats["items_created"] += 1
-            for method, amount in self._tender_parts(first, sale.total):
-                Payment.objects.create(
-                    sale=sale,
-                    method=method,
-                    amount=amount,
-                    status=(
-                        Payment.Status.REFUNDED
-                        if is_refund else Payment.Status.COMPLETED
-                    ),
-                    provider_reference=txn_id,
+            else:
+                item.product = products.get(
+                    (row.get("product_id") or "").strip()
                 )
-                stats["payments_created"] += 1
+            items.append(item)
+        payments = [
+            Payment(
+                sale=sale,
+                method=method,
+                amount=amount,
+                status=(
+                    Payment.Status.REFUNDED
+                    if is_refund else Payment.Status.COMPLETED
+                ),
+                provider_reference=txn_id,
+            )
+            for method, amount in self._tender_parts(first, total)
+        ]
+        return _PlannedSale(
+            txn_id=txn_id, sale=sale, items=items, payments=payments,
+            when=when, is_refund=is_refund)
+
+    def _flush_pending(self, pending, stats, known_refs):
+        """Write every planned sale in ``pending``; clear the list.
+
+        Sales go in as one multi-row insert per batch (base-class
+        ``QuerySet.bulk_create`` — see the module docstring for
+        the caller-validated guard bypass), then their items,
+        then their payments, then one bulk update re-stamps each
+        sale's ``created_at`` with its source moment (created_at
+        is auto_now_add; the sale happened at the source moment,
+        not at import time, and day attribution falls back to
+        created_at — the record must tell the truth). Each
+        statement falls back to per-row writes for its own rows
+        if the backend refuses it. The batch path needs the ids
+        the sale insert returns, so on a backend that cannot
+        return them every plan takes the per-row path instead.
+        """
+        if not pending:
+            return
+        plans = pending[:]
+        pending.clear()
+        if not connection.features.can_return_rows_from_bulk_insert:
+            for plan in plans:
+                self._apply_plan_per_row(plan, stats, known_refs)
+            return
+        sales = [plan.sale for plan in plans]
+        try:
+            QuerySet.bulk_create(Sale.objects.all(), sales,
+                                 batch_size=200)
+        except Exception:
+            # The batch statement was refused: nothing from it
+            # landed (a refused multi-row INSERT writes no rows),
+            # so every plan can still take the per-row path.
+            for plan in plans:
+                self._apply_plan_per_row(plan, stats, known_refs)
+            return
+        failed = set()
+        items = [item for plan in plans for item in plan.items]
+        if items:
+            try:
+                QuerySet.bulk_create(SaleItem.objects.all(), items,
+                                     batch_size=200)
+            except Exception:
+                for plan in plans:
+                    try:
+                        for item in plan.items:
+                            item.save()
+                    except Exception as exc:
+                        failed.add(plan.txn_id)
+                        stats["failed"] += 1
+                        self.stderr.write(
+                            f"FAILED transaction {plan.txn_id}: {exc}"
+                        )
+        payments = [
+            payment for plan in plans if plan.txn_id not in failed
+            for payment in plan.payments
+        ]
+        if payments:
+            try:
+                QuerySet.bulk_create(Payment.objects.all(), payments,
+                                     batch_size=200)
+            except Exception:
+                for plan in plans:
+                    if plan.txn_id in failed:
+                        continue
+                    try:
+                        for payment in plan.payments:
+                            payment.save()
+                    except Exception as exc:
+                        failed.add(plan.txn_id)
+                        stats["failed"] += 1
+                        self.stderr.write(
+                            f"FAILED transaction {plan.txn_id}: {exc}"
+                        )
+        for plan in plans:
+            plan.sale.created_at = plan.when
+        try:
+            QuerySet.bulk_update(Sale.objects.all(), sales,
+                                 ["created_at"], batch_size=200)
+        except Exception:
+            for plan in plans:
+                Sale.objects.filter(pk=plan.sale.pk).update(
+                    created_at=plan.when)
+        for plan in plans:
+            if plan.txn_id not in failed:
+                self._count_applied(plan, stats, known_refs)
+
+    def _apply_plan_per_row(self, plan, stats, known_refs):
+        """One plan through the per-row write (the fallback path).
+
+        The same writes the importer always made — create the
+        sale, re-stamp its created_at, save each item, create
+        each payment — inside one transaction, with a failure
+        counted and named exactly as a planning failure is.
+        """
+        try:
+            with transaction.atomic():
+                plan.sale.save()
+                # created_at is auto_now_add; re-stamp it with
+                # the source moment so the record tells the truth.
+                Sale.objects.filter(pk=plan.sale.pk).update(
+                    created_at=plan.when)
+                plan.sale.created_at = plan.when
+                for item in plan.items:
+                    item.save()
+                for payment in plan.payments:
+                    payment.save()
+        except Exception as exc:  # one bad transaction
+            # never aborts the import — it is counted, named,
+            # and left for a later re-run.
+            stats["failed"] += 1
+            self.stderr.write(
+                f"FAILED transaction {plan.txn_id}: {exc}"
+            )
+            return
+        self._count_applied(plan, stats, known_refs)
+
+    @staticmethod
+    def _count_applied(plan, stats, known_refs):
+        """Count one fully-applied plan and record its id as known."""
         stats["sales_created"] += 1
-        if is_refund:
+        if plan.is_refund:
             stats["refund_sales"] += 1
+        stats["items_created"] += len(plan.items)
+        stats["payments_created"] += len(plan.payments)
+        known_refs.add(plan.txn_id)
 
     @staticmethod
     def _tender_parts(first_row, sale_total):
