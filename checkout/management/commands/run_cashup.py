@@ -31,6 +31,13 @@ an unknown salon, an unparseable datetime, or a period the
 service rejects -- raises ``CommandError``. Core stays
 provider-agnostic -- no payment-provider SDK, field, or name
 appears here.
+
+One addition: when the GoDaddy reconciler's ledger holds charges
+inside the period that no ticket claimed, they are printed (text)
+or carried under ``unallocated_godaddy`` (json) as the cashup
+unallocated report, so money a provider took that the till cannot
+account for is named at close-out, never dropped. When there are
+none, the output is exactly what it has always been.
 """
 import datetime
 import json
@@ -42,6 +49,36 @@ from django.core.management.base import BaseCommand, CommandError
 from checkout.cashup import compute_tender_totals, run_cashup
 from checkout.cashup_detail import cashup_detail
 from saloncore.models import Salon
+
+
+def _unallocated(salon, since, until):
+    """The period's unallocated GoDaddy charges (may be empty)."""
+    from checkout.godaddy import unallocated_transactions
+
+    return unallocated_transactions(salon, since, until)
+
+
+def _unallocated_payload(rows):
+    return [
+        {
+            "transaction_id": row.transaction_id,
+            "amount": str(row.amount),
+            "occurred_at": row.occurred_at.isoformat(),
+            "entry_method": row.entry_method,
+        }
+        for row in rows
+    ]
+
+
+def _write_unallocated(stdout, rows):
+    if not rows:
+        return
+    stdout.write("Unallocated GoDaddy transactions:")
+    for row in rows:
+        stdout.write(
+            f"  {row.transaction_id}: {row.amount} "
+            f"at {row.occurred_at.isoformat()}"
+        )
 
 
 def _tz_for(salon):
@@ -119,6 +156,7 @@ class Command(BaseCommand):
             except (TypeError, ValueError) as exc:
                 raise CommandError(str(exc)) from exc
             total = sum(totals.values(), Decimal("0.00"))
+            unallocated = _unallocated(salon, since, until)
             if options.get("format") == "json":
                 self.stdout.write(json.dumps({
                     "cashup_id": None,
@@ -140,6 +178,8 @@ class Command(BaseCommand):
                     },
                     "note": options["note"] or "",
                     "dry_run": True,
+                    **({"unallocated_godaddy": _unallocated_payload(unallocated)}
+                       if unallocated else {}),
                 }))
                 return
             self.stdout.write(
@@ -160,6 +200,7 @@ class Command(BaseCommand):
                 f"{detail.refunds}, voids {detail.voids}, "
                 f"net {detail.net}"
             )
+            _write_unallocated(self.stdout, unallocated)
             if options["note"]:
                 self.stdout.write(f"Note: {options['note']}")
             return
@@ -168,6 +209,7 @@ class Command(BaseCommand):
                 salon, since, until, note=options["note"] or "")
         except (TypeError, ValueError) as exc:
             raise CommandError(str(exc)) from exc
+        unallocated = _unallocated(salon, since, until)
         if options.get("format") == "json":
             self.stdout.write(json.dumps({
                 "cashup_id": cashup.pk,
@@ -184,6 +226,8 @@ class Command(BaseCommand):
                 "total": str(cashup.total),
                 "note": cashup.note or "",
                 "dry_run": False,
+                **({"unallocated_godaddy": _unallocated_payload(unallocated)}
+                   if unallocated else {}),
             }))
             return
         self.stdout.write(
@@ -201,5 +245,6 @@ class Command(BaseCommand):
             tenders = "(none)"
         self.stdout.write(f"Tender totals: {tenders}")
         self.stdout.write(f"Total: {cashup.total}")
+        _write_unallocated(self.stdout, unallocated)
         if cashup.note:
             self.stdout.write(f"Note: {cashup.note}")

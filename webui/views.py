@@ -1324,9 +1324,19 @@ def _do_checkout(appt, payload):
     names no vendor), stock leaves the shelf as SALE movements,
     the receipt snapshots at issue, and the visit's
     appointments complete carrying the write stamp every other
-    write carries. Returns (error, sale).
+    write carries. Returns (error, sale, pending).
+
+    One tender defers: GoDaddy. Its charge is born only inside
+    the GoDaddy Commerce app, so checkout records the sale and
+    its items, puts the ticket into the awaiting state
+    (``checkout.godaddy.begin_godaddy_payment``) and returns the
+    pending payment as the third value — no stock moves, no
+    receipt issues, no appointment completes until the
+    reconciler matches the charge GoDaddy reports and settles
+    the ticket with the real transaction id.
     """
     from catalog.models import Product, StockMovement
+    from checkout.godaddy import begin_godaddy_payment
     from checkout.models import Payment, Sale, SaleItem
     from checkout.payments import CashProvider, ExternalTenderProvider
     from checkout.receipts import build_receipt
@@ -1337,13 +1347,13 @@ def _do_checkout(appt, payload):
         "cash": (CashProvider, Payment.Method.CASH),
         "external": (ExternalTenderProvider, Payment.Method.EXTERNAL),
     }
-    if method not in providers:
-        return "unknown tender", None
+    if method != "godaddy" and method not in providers:
+        return "unknown tender", None, None
     visit = _visit_for(appt)
     if any(a.status == Appointment.Status.COMPLETED for a in visit):
-        return "visit already completed", None
+        return "visit already completed", None, None
     if any(a.status == Appointment.Status.NO_SHOW for a in visit):
-        return "visit has a no-show", None
+        return "visit has a no-show", None, None
     prices, base_level_id = _price_lookup(salon)
     service_lines = []
     for a in visit:
@@ -1353,6 +1363,7 @@ def _do_checkout(appt, payload):
                 f"unpriced service on the visit: "
                 f"{a.service_name or 'service'}",
                 None,
+                None,
             )
         service_lines.append((a, amount))
     product_lines = []
@@ -1360,14 +1371,14 @@ def _do_checkout(appt, payload):
         try:
             product_id, qty = int(raw["product_id"]), int(raw["qty"])
         except (KeyError, TypeError, ValueError):
-            return "bad product line", None
+            return "bad product line", None, None
         if qty < 1 or qty > 99:
-            return "bad quantity", None
+            return "bad quantity", None, None
         product = Product.objects.filter(
             pk=product_id, salon=salon, active=True
         ).first()
         if product is None:
-            return "no such product", None
+            return "no such product", None, None
         product_lines.append((product, qty))
     sale = Sale.objects.create(salon=salon, client=appt.client)
     for a, amount in service_lines:
@@ -1388,11 +1399,18 @@ def _do_checkout(appt, payload):
             unit_price=product.price,
             quantity=qty,
         )
+    if method == "godaddy":
+        try:
+            pending = begin_godaddy_payment(sale)
+        except ValueError as exc:
+            sale.delete()
+            return str(exc), None, None
+        return None, sale, pending
     provider_cls, method_enum = providers[method]
     result = provider_cls().charge(sale.total, reference=f"sale-{sale.pk}")
     if not result.success:
         sale.delete()
-        return "tender failed", None
+        return "tender failed", None, None
     Payment.objects.create(
         sale=sale,
         method=method_enum,
@@ -1416,7 +1434,7 @@ def _do_checkout(appt, payload):
             note=f"Sale #{sale.pk}",
         )
     build_receipt(sale)
-    return None, sale
+    return None, sale, None
 
 
 @require_POST
@@ -1438,9 +1456,26 @@ def day_book_checkout(request):
         return JsonResponse(
             {"ok": False, "error": "no such appointment"}, status=404
         )
-    error, sale = _do_checkout(appt, payload)
+    error, sale, pending = _do_checkout(appt, payload)
     if error:
         return JsonResponse({"ok": False, "error": error}, status=400)
+    if pending is not None:
+        # Awaiting GoDaddy: the ticket is recorded, the charge is
+        # not. The answer carries the exact amount the desk keys
+        # into the GoDaddy Commerce app for Tap to Pay; the ticket
+        # settles itself when the reconciler matches the charge.
+        return JsonResponse(
+            {
+                "ok": True,
+                "sale_id": sale.pk,
+                "total": str(sale.total),
+                "total_label": _price_label(sale.total),
+                "pending": True,
+                "tender": "godaddy",
+                "key_in_amount": _price_label(sale.total),
+                "client_email": sale.client.email if sale.client_id else "",
+            }
+        )
     receipt = getattr(sale, "receipt", None)
     return JsonResponse(
         {

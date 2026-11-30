@@ -92,7 +92,7 @@ class PaymentModelTests(TestCase):
 
     def test_method_and_status_choices(self):
         self.assertEqual(
-            [c[0] for c in Payment.Method.choices], ["cash", "external"]
+            [c[0] for c in Payment.Method.choices], ["cash", "external", "godaddy"]
         )
         self.assertEqual(
             [c[0] for c in Payment.Status.choices],

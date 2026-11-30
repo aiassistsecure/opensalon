@@ -73,8 +73,9 @@ class PriorCashupHistoryTests(TestCase):
 
     def test_by_tender_union_zeros_on_missing_side(self):
         r = prior_cashup_history(self.salon, START, END)
-        self.assertEqual([e.method for e in r.entries], ["cash", "external", "voucher"])
-        cash, ext, voucher = r.entries
+        self.assertEqual([e.method for e in r.entries],
+            ["cash", "external", "godaddy", "voucher"])
+        cash, ext, godaddy, voucher = r.entries
         self.assertEqual((cash.current, cash.prior, cash.delta, cash.percent_change),
                          (Decimal("150.00"), Decimal("50.00"), Decimal("100.00"), Decimal("200.00")))
         self.assertEqual((ext.current, ext.prior, ext.delta, ext.percent_change),
@@ -123,7 +124,8 @@ class PriorCashupHistoryTests(TestCase):
         self.assertEqual([list(r) for r in rows], [EXPORT_FIELDNAMES] * len(rows))
         self.assertEqual([r["figure"] for r in rows],
                          ["cashup_count", "total_taken", "expected_total",
-                          "variance", "by_tender", "by_tender", "by_tender"])
+                          "variance", "by_tender", "by_tender", "by_tender",
+                          "by_tender"])
         count, total, expected, variance = rows[:4]
         self.assertEqual((count["current"], count["prior"], count["delta"],
                           count["percent_change"]), ("2", "2", "0", "0.00"))
