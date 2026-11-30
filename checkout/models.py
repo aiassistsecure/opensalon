@@ -225,7 +225,7 @@ class Payment(models.Model):
         )
 
 
-class GoDaddyTransaction(models.Model):
+class GoDaddyTransaction(StrictConstraints):
     """One GoDaddy Commerce transaction the reconciler has seen.
 
     The ledger is append-only and written only by
