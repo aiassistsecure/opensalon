@@ -549,6 +549,16 @@ def _day_book_context(request, *, light=False, kit=None):
                 "deposit_held_label": (
                     _price_label(visit_deposit) if visit_deposit else ""
                 ),
+                "deposit_due": (
+                    str(appt.deposit_due_amount)
+                    if appt.deposit_due_amount
+                    else ""
+                ),
+                "deposit_due_label": (
+                    _price_label(appt.deposit_due_amount)
+                    if appt.deposit_due_amount
+                    else ""
+                ),
                 "due_after_deposit_label": (
                     _price_label(max(stack_total - visit_deposit, Decimal("0")))
                     if stack_total
@@ -677,6 +687,11 @@ def _day_book_context(request, *, light=False, kit=None):
                         "time_label": f"{_fmt_time(start.time())} – {_fmt_time(end.time())}",
                         "price_label": _price_label(amount),
                         "_amount": amount,
+                        "_deposit_due": (
+                            appt.deposit_due_amount
+                            if appt is not None
+                            else Decimal("0")
+                        ),
                         "index": block_index,
                         "_start": start,
                         "_end": end,
@@ -2641,6 +2656,12 @@ def _tile_entry(tile, tz, visit_of):
         "sale_state": tile["sale_state"],
         "amount": str(tile["_amount"]) if tile["_amount"] is not None else None,
         "price_label": tile["price_label"],
+        "deposit_due": (
+            str(tile["_deposit_due"]) if tile["_deposit_due"] else ""
+        ),
+        "deposit_due_label": (
+            _price_label(tile["_deposit_due"]) if tile["_deposit_due"] else ""
+        ),
         "time_label": tile["time_label"],
         "visit": visit_of.get(tile["appointment_id"]),
     }
@@ -2762,6 +2783,14 @@ def _pack_entry_for(salon, appt, tz, *, day_facts=None):
         "sale_state": sale_state_from(day_facts["sale_states"], appt),
         "amount": str(amount) if amount is not None else None,
         "price_label": _price_label(amount) if amount is not None else "",
+        "deposit_due": (
+            str(appt.deposit_due_amount) if appt.deposit_due_amount else ""
+        ),
+        "deposit_due_label": (
+            _price_label(appt.deposit_due_amount)
+            if appt.deposit_due_amount
+            else ""
+        ),
         "time_label": (
             f"{_fmt_time(start.time())} – {_fmt_time(end.time())}"
         ),
@@ -3611,6 +3640,20 @@ def settings_page(request):
             'width="100%" height="720" style="border:0" '
             "loading=\"lazy\"></iframe>"
         )
+        # The deposit an online booking owes, shown as the
+        # salon's effective policy — the stored row, or the
+        # default (percent, 25%) it runs on until it saves one.
+        from checkout.models import DepositPolicy
+
+        deposit_policy = DepositPolicy.for_salon(salon)
+        ctx.update(
+            {
+                "deposit_kind": deposit_policy.kind,
+                "deposit_value": deposit_policy.value,
+                "deposit_kind_choices": DepositPolicy.Kind.choices,
+                "deposit_is_default": deposit_policy.pk is None,
+            }
+        )
     return render(request, "webui/settings.html", ctx)
 
 
@@ -3693,7 +3736,10 @@ def _book_availability(salon):
     )
     staff = {str(member.pk): member.display_name for member in members}
     services = {}
-    for service in Service.objects.filter(category__salon=salon, active=True):
+    service_rows = list(
+        Service.objects.filter(category__salon=salon, active=True)
+    )
+    for service in service_rows:
         ids = performer_ids(salon, service)
         if ids is None:
             ids = set(staff)
@@ -3703,6 +3749,18 @@ def _book_availability(salon):
             "minutes": service.total_minutes,
             "staff": sorted(int(pk) for pk in ids),
         }
+    # The deposit each (service, stylist) pair would record, as
+    # labels — the details room names the amount before the
+    # guest confirms, from the lane's one arithmetic, so the
+    # figure shown is the figure the booking will carry.
+    from onlinebooking.services import deposit_dues
+
+    for (service_id, member_id), due in deposit_dues(
+        salon, service_rows, members
+    ).items():
+        services[str(service_id)].setdefault("deposit_labels", {})[
+            str(member_id)
+        ] = _price_label(due)
     days = []
     free = {}
     for offset in range(BOOKING_WINDOW_DAYS):
@@ -3938,7 +3996,15 @@ def book_confirm(request, embed=False):
                 request.session["booked_appointment"] = existing.pk
                 if wants_json:
                     return JsonResponse(
-                        {"ok": True, "already": True, "summary": summary()}
+                        {
+                            "ok": True, "already": True,
+                            "summary": summary(),
+                            "deposit_label": (
+                                _price_label(existing.deposit_due_amount)
+                                if existing.deposit_due_amount > 0
+                                else ""
+                            ),
+                        }
                     )
                 return redirect(done_route)
         return fail("taken", "That time was just taken — please pick another.")
@@ -3977,7 +4043,17 @@ def book_confirm(request, embed=False):
         return taken_or_already()
     request.session["booked_appointment"] = appointment.pk
     if wants_json:
-        return JsonResponse({"ok": True, "summary": summary()})
+        return JsonResponse(
+            {
+                "ok": True,
+                "summary": summary(),
+                "deposit_label": (
+                    _price_label(appointment.deposit_due_amount)
+                    if appointment.deposit_due_amount > 0
+                    else ""
+                ),
+            }
+        )
     return redirect(done_route)
 
 
@@ -3996,7 +4072,16 @@ def book_done(request, embed=False):
         )
     if appointment is None:
         return redirect("webui:book_embed" if embed else "webui:book")
-    ctx = {"salon": salon, "appointment": appointment, "embed": embed}
+    ctx = {
+        "salon": salon,
+        "appointment": appointment,
+        "embed": embed,
+        "deposit_label": (
+            _price_label(appointment.deposit_due_amount)
+            if appointment.deposit_due_amount > 0
+            else ""
+        ),
+    }
     if embed:
         from onlinebooking.branding import salon_branding
 
@@ -4047,7 +4132,9 @@ def settings_save(request):
 
     Name must be non-empty; the timezone must be a real IANA
     zone (the book's every clock reads it); the currency is a
-    three-letter code. Any failure leaves the record untouched
+    three-letter code; the deposit policy, when the form
+    carries it, must be a real mode with a non-negative value.
+    Any failure leaves the record untouched
     and returns the page with the reason — a settings page
     that half-saves is worse than one that refuses.
     """
@@ -4059,6 +4146,14 @@ def settings_save(request):
     name = request.POST.get("name", "").strip()
     tz_name = request.POST.get("timezone", "").strip()
     currency = request.POST.get("currency", "").strip().upper()
+    # The deposit policy rides the same form: a mode + a value.
+    # Absent fields (a form that predates them) leave the
+    # policy untouched; present fields must read whole — a
+    # real mode, a non-negative number — or nothing saves.
+    from checkout.models import DepositPolicy
+
+    deposit_kind = request.POST.get("deposit_kind")
+    deposit_value = None
     error = ""
     if not name or len(name) > 200:
         error = "name"
@@ -4070,6 +4165,22 @@ def settings_save(request):
         else:
             if len(currency) != 3 or not currency.isalpha():
                 error = "currency"
+            elif deposit_kind is not None:
+                if deposit_kind not in DepositPolicy.Kind.values:
+                    error = "deposit"
+                else:
+                    try:
+                        deposit_value = Decimal(
+                            request.POST.get("deposit_value", "").strip()
+                        )
+                    except (InvalidOperation, ValueError):
+                        error = "deposit"
+                    else:
+                        if (
+                            not deposit_value.is_finite()
+                            or deposit_value < 0
+                        ):
+                            error = "deposit"
     if error:
         return redirect(f"{reverse('webui:settings')}?error={error}")
     salon.name = name
@@ -4079,6 +4190,11 @@ def settings_save(request):
         request.POST.get("turn_rotation_enabled") == "on")
     salon.save(update_fields=[
         "name", "timezone", "currency", "turn_rotation_enabled"])
+    if deposit_kind is not None:
+        DepositPolicy.objects.update_or_create(
+            salon=salon,
+            defaults={"kind": deposit_kind, "value": deposit_value},
+        )
     return redirect(f"{reverse('webui:settings')}?saved=1")
 
 

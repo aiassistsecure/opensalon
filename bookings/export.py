@@ -28,6 +28,10 @@ per appointment, with exactly :data:`EXPORT_FIELDNAMES` keys:
   formatted like ``price`` (two decimal places, as a string), or
   ``None`` when the price book speaks. Distinct from the derived
   ``price`` below: this is a stored field, exported verbatim.
+- ``deposit_due_amount`` / ``deposit_state``: the deposit
+  obligation recorded on the booking (DEP-2), formatted like
+  ``price`` / verbatim — the amount owed to hold the booking
+  and its state, never money taken.
 - ``payload``: the whole source record preserved verbatim on the
   appointment (DYOR section 9), as stored.
 - ``service_name_snapshot``: the stored ``service_name`` snapshot,
@@ -130,6 +134,8 @@ EXPORT_FIELDNAMES = [
     "external_id",
     "origin",
     "price_override",
+    "deposit_due_amount",
+    "deposit_state",
     "payload",
     "service_name_snapshot",
     "created_at",
@@ -250,6 +256,8 @@ def export_appointments(salon, date_from, date_to=None, *,
                 _money(appt.price_override)
                 if appt.price_override is not None else None
             ),
+            "deposit_due_amount": _money(appt.deposit_due_amount),
+            "deposit_state": appt.deposit_state,
             "payload": (
                 dict(appt.payload) if isinstance(appt.payload, dict)
                 else appt.payload

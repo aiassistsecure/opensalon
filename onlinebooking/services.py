@@ -39,7 +39,17 @@ services; it duplicates no availability or lifecycle logic:
   any channel) is rejected by the lifecycle delegate. No toggle
   check: a client must be able to cancel even if the staff
   member's online-booking toggle has since been turned off.
+* Deposits: a created booking records the obligation the
+  salon's ``checkout.DepositPolicy`` puts on it —
+  :func:`deposit_dues` is the one arithmetic (the policy's own
+  ``deposit_due`` over the booking's price-book total), and
+  ``create_online_booking`` stamps the amount + ``due`` state
+  on the appointment. The obligation only: no money moves
+  here, and money actually taken is ``checkout.Deposit``'s
+  record, never the appointment's.
 """
+from decimal import Decimal
+
 from django.core.exceptions import ValidationError
 
 from bookings.availability import available_slots
@@ -52,6 +62,10 @@ from bookings.lifecycle import (
     validate_transition_status,
 )
 from bookings.models import Appointment
+from checkout.models import DepositPolicy
+from saloncore.models import ServicePrice, StaffLevel
+
+_ZERO = Decimal("0.00")
 
 
 def bookable_slots(salon, service, day):
@@ -72,6 +86,67 @@ def bookable_slots(salon, service, day):
     return available_slots(salon, day, service=service, online_only=True)
 
 
+def deposit_dues(salon, services, staff_members):
+    """Deposit owed per (service, staff member) pair, for display
+    and recording: ``{(service_id, staff_member_id): Decimal}``.
+
+    The math is the salon's ``DepositPolicy.deposit_due`` — never
+    re-implemented — over the booking's total: the price book's
+    active row at the stylist's own level, falling back to the
+    Base (menu) row, the same resolution the day book reads. A
+    service with no price row has no total, so no deposit is
+    ever invented for it. Pairs owing nothing are omitted. The
+    policy is the salon's effective one
+    (``DepositPolicy.for_salon``): a salon that has never
+    configured a policy runs on the default — percent mode at
+    25% — and only an explicit ``none`` policy opts out.
+    """
+    policy = DepositPolicy.for_salon(salon)
+    if policy.kind == DepositPolicy.Kind.NONE:
+        return {}
+    services = list(services)
+    staff_members = list(staff_members)
+    if not services or not staff_members:
+        return {}
+    base = StaffLevel.objects.filter(salon=salon, name="Base").first()
+    base_id = base.pk if base is not None else None
+    level_ids = {m.staff_level_id for m in staff_members} - {None}
+    if base_id is not None:
+        level_ids.add(base_id)
+    prices = {
+        (row.service_id, row.staff_level_id): row.amount
+        for row in ServicePrice.objects.filter(
+            active=True, service__in=services,
+            staff_level_id__in=level_ids,
+        )
+    }
+    dues = {}
+    for service in services:
+        for member in staff_members:
+            total = prices.get((service.pk, member.staff_level_id))
+            if total is None and base_id is not None:
+                total = prices.get((service.pk, base_id))
+            if total is None:
+                continue
+            due = policy.deposit_due(total)
+            if due > 0:
+                dues[(service.pk, member.pk)] = due
+    return dues
+
+
+def deposit_due_for(salon, service, staff_member):
+    """The deposit one online booking owes (``Decimal``).
+
+    Zero when the salon takes no deposit on it — an explicit
+    ``none`` policy, a policy whose math lands on zero, or a
+    service with no price row to take a deposit against. A
+    salon with no policy at all owes the default (25%).
+    """
+    return deposit_dues(salon, [service], [staff_member]).get(
+        (service.pk, staff_member.pk), _ZERO
+    )
+
+
 def create_online_booking(*, client, staff_member, service, start,
                           end=None, note="", note_author=""):
     """Create an appointment through online booking.
@@ -83,7 +158,10 @@ def create_online_booking(*, client, staff_member, service, start,
     rules are enforced by that one service. ``end`` defaults there
     to ``start`` plus the service's total minutes, and a non-empty
     ``note`` becomes an appointment-only note. The created
-    appointment is marked ``origin="online"``.
+    appointment is marked ``origin="online"`` and, when the
+    salon's deposit policy puts a deposit on the booking, records
+    the obligation (``deposit_due_amount`` + ``deposit_state``)
+    — the amount owed to hold the booking, never money taken.
     """
     if not staff_member.online_bookable:
         raise ValidationError(
@@ -96,6 +174,15 @@ def create_online_booking(*, client, staff_member, service, start,
     )
     appointment.origin = Appointment.Origin.ONLINE
     appointment.save(update_fields=["origin", "updated_at"])
+    due = deposit_due_for(staff_member.salon, service, staff_member)
+    if due > 0:
+        appointment.deposit_due_amount = due
+        appointment.deposit_state = Appointment.DepositState.DUE
+        appointment.save(
+            update_fields=[
+                "deposit_due_amount", "deposit_state", "updated_at",
+            ]
+        )
     return appointment
 
 
