@@ -53,13 +53,15 @@ class CashupHistoryExportTests(TestCase):
         # History zero-fills core tenders; union is sorted.
         self.assertEqual(
             text.splitlines()[0],
-            ",".join(BASE_FIELDNAMES + ["cash", "external", "godaddy"]))
+            ",".join(BASE_FIELDNAMES
+                     + ["cash", "deposit", "external", "godaddy"]))
         for row in export_cashup_history(self.salon, DAY, DAY):
             self.assertEqual(
-                list(row), BASE_FIELDNAMES + ["cash", "external", "godaddy"])
+                list(row),
+                BASE_FIELDNAMES + ["cash", "deposit", "external", "godaddy"])
         self.assertEqual(
             list(_rows(text)[0]),
-            BASE_FIELDNAMES + ["cash", "external", "godaddy"])
+            BASE_FIELDNAMES + ["cash", "deposit", "external", "godaddy"])
 
     def test_row_values_match_service_output(self):
         a = self._cashup(self.salon, DAY, {"cash": "85.00"}, "85.00",
@@ -147,7 +149,8 @@ class CashupHistoryExportTests(TestCase):
         rows = export_cashup_history(self.salon, DAY, NEXT)
         self.assertEqual(
             list(rows[0]),
-            BASE_FIELDNAMES + ["card", "cash", "external", "godaddy"])
+            BASE_FIELDNAMES
+            + ["card", "cash", "deposit", "external", "godaddy"])
         by_id = {r["id"]: r for r in rows}
         self.assertEqual(by_id[extra.pk]["card"], "7.00")
         others = [r for r in rows if r["id"] != extra.pk]

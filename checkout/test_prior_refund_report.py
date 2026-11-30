@@ -79,8 +79,9 @@ class PriorRefundReportTests(TestCase):
 
     def test_per_tender_deltas(self):
         r = prior_refund_report(self.salon, START, END)
-        self.assertEqual([e.tender for e in r.entries], ["cash", "external", "godaddy"])
-        cash, ext, godaddy = r.entries
+        self.assertEqual([e.tender for e in r.entries],
+                         ["cash", "external", "godaddy", "deposit"])
+        cash, ext, godaddy, deposit = r.entries
         self.assertEqual((cash.total.current, cash.total.prior, cash.total.delta,
                           cash.total.percent_change),
                          (Decimal("75.00"), Decimal("20.00"), Decimal("55.00"), Decimal("275.00")))
@@ -116,10 +117,11 @@ class PriorRefundReportTests(TestCase):
         cur = refund_totals(self.salon, START, END)
         pri = refund_totals(self.salon, P_START, P_END)
         for entry, c_day, p_day in zip(r.day_entries, cur.days, pri.days):
-            self.assertEqual(list(entry.by_tender), ["cash", "external", "godaddy"])
+            self.assertEqual(list(entry.by_tender),
+                             ["cash", "external", "godaddy", "deposit"])
             self.assertEqual(list(entry.counts_by_tender),
-                             ["cash", "external", "godaddy"])
-            for slug in ("cash", "external", "godaddy"):
+                             ["cash", "external", "godaddy", "deposit"])
+            for slug in ("cash", "external", "godaddy", "deposit"):
                 amount = entry.by_tender[slug]
                 self.assertEqual(
                     (amount.current, amount.prior),
@@ -185,8 +187,8 @@ class PriorRefundReportTests(TestCase):
     def test_csv_rows_match_service(self):
         rows = export_prior_refund_report(self.salon, START, END)
         self.assertEqual([list(r) for r in rows], [EXPORT_FIELDNAMES] * len(rows))
-        # 2 totals + 2x3 tenders + 7x2 days + 7 days x 3 tenders x 2 figures
-        self.assertEqual(len(rows), 64)
+        # 2 totals + 2x4 tenders + 7x2 days + 7 days x 4 tenders x 2 figures
+        self.assertEqual(len(rows), 80)
         self.assertEqual([r["figure"] for r in rows[:2]], ["refund_count", "total"])
         self.assertTrue(all(r["tender"] == "" and r["day"] == "" for r in rows[:2]))
         self.assertEqual((rows[0]["current"], rows[0]["prior"], rows[0]["delta"]), ("3", "2", "1"))
@@ -201,11 +203,12 @@ class PriorRefundReportTests(TestCase):
         self.assertEqual(day_rows[1]["percent_change"], "150.00")
         self.assertEqual(day_rows[3]["percent_change"], "")  # day1 total, prior zero
         day_tender = [r for r in rows if r["day"] and r["tender"]]
-        self.assertEqual(len(day_tender), 42)
+        self.assertEqual(len(day_tender), 56)
         self.assertEqual(
             {(r["day"], r["tender"]) for r in day_tender},
             {((START + TD(days=i)).isoformat(), t)
-             for i in range(7) for t in ("cash", "external", "godaddy")})
+             for i in range(7)
+             for t in ("cash", "external", "godaddy", "deposit")})
         cash_d0 = [r for r in day_tender if r["day"] == START.isoformat()
                    and r["tender"] == "cash" and r["figure"] == "total"][0]
         self.assertEqual((cash_d0["current"], cash_d0["prior"],
