@@ -54,14 +54,14 @@ class CashupHistoryExportTests(TestCase):
         self.assertEqual(
             text.splitlines()[0],
             ",".join(BASE_FIELDNAMES
-                     + ["cash", "deposit", "external", "godaddy"]))
+                     + ["cash", "deposit", "external", "gift_card", "godaddy"]))
         for row in export_cashup_history(self.salon, DAY, DAY):
             self.assertEqual(
                 list(row),
-                BASE_FIELDNAMES + ["cash", "deposit", "external", "godaddy"])
+                BASE_FIELDNAMES + ["cash", "deposit", "external", "gift_card", "godaddy"])
         self.assertEqual(
             list(_rows(text)[0]),
-            BASE_FIELDNAMES + ["cash", "deposit", "external", "godaddy"])
+            BASE_FIELDNAMES + ["cash", "deposit", "external", "gift_card", "godaddy"])
 
     def test_row_values_match_service_output(self):
         a = self._cashup(self.salon, DAY, {"cash": "85.00"}, "85.00",
@@ -150,7 +150,7 @@ class CashupHistoryExportTests(TestCase):
         self.assertEqual(
             list(rows[0]),
             BASE_FIELDNAMES
-            + ["card", "cash", "deposit", "external", "godaddy"])
+            + ["card", "cash", "deposit", "external", "gift_card", "godaddy"])
         by_id = {r["id"]: r for r in rows}
         self.assertEqual(by_id[extra.pk]["card"], "7.00")
         others = [r for r in rows if r["id"] != extra.pk]

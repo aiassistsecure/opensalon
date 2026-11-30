@@ -39,6 +39,35 @@
   </section>
 </div>
 
+<div class="pos-grid">
+  <section class="pos-card">
+    <h2 class="pos-h">Sell a gift card</h2>
+    <form method="post">{% csrf_token %}
+      <input type="hidden" name="action" value="gift_card_sale">
+      <div class="pos-tender"><span>Amount</span><input type="number" name="amount" min="0.01" step="0.01" required aria-label="Gift card amount"></div>
+      <div class="pos-tender"><span>For</span><input type="text" name="recipient" placeholder="Recipient name — optional" aria-label="Recipient name"></div>
+      <div class="pos-tender"><span>Paid by</span>
+        <select name="tender" aria-label="How the purchaser paid">
+          <option value="cash">Cash</option>
+          <option value="external">Card · salon terminal</option>
+        </select>
+      </div>
+      <button class="pos-cashup-btn" type="submit">Sell gift card</button>
+    </form>
+    <p class="pos-empty">The new card's code appears in the list beside this form — that's the code the guest spends with.</p>
+  </section>
+
+  <section class="pos-card">
+    <h2 class="pos-h">Gift cards</h2>
+    {% for row in gift_card_rows %}
+    <div class="pos-tender"><span>{{ row.card.code }}{% if row.card.recipient_name %} · {{ row.card.recipient_name }}{% endif %}</span><b>${{ row.balance }}</b></div>
+    <div class="pos-cu-sub">{{ row.status_label }} · issued ${{ row.card.initial_amount }}</div>
+    {% empty %}
+    <p class="pos-empty">No gift cards yet. Sell the first one with the form beside this list.</p>
+    {% endfor %}
+  </section>
+</div>
+
 <section class="pos-card pos-sales">
   <h2 class="pos-h">Today's sales</h2>
   {% for row in sales_rows %}

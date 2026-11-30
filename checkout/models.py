@@ -131,6 +131,7 @@ class SaleItem(StrictConstraints):
         SERVICE = "service", "Service"
         PRODUCT = "product", "Product"
         SERIES = "series", "Series"
+        GIFT_CARD = "gift_card", "Gift card"
 
     sale = models.ForeignKey(
         Sale, on_delete=models.CASCADE, related_name="items"
@@ -195,6 +196,7 @@ class Payment(models.Model):
         EXTERNAL = "external", "External tender"
         GODADDY = "godaddy", "GoDaddy"
         DEPOSIT = "deposit", "Deposit"
+        GIFT_CARD = "gift_card", "Gift card"
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"

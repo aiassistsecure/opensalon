@@ -865,6 +865,7 @@ body.page-light .foot { color: #a2987d; }
 }
 .co-step:hover { background: #f7ecd2; }
 .co-tender { display: inline-flex; }
+.co-giftcard-info { font-size: 13px; font-weight: 700; color: #5c4a12; margin-top: 6px; }
 .co-total {
   display: flex; justify-content: space-between; align-items: baseline;
   font-size: 15px; margin: 10px 0 4px; padding-top: 8px;

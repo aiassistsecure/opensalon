@@ -1636,12 +1636,25 @@ def _do_checkout(appt, payload):
     and apply when its charge lands; deposits covering the
     visit in full settle the sale on the spot, with no charge
     and no ticket at all.
+
+    A gift card the guest hands over (``gift_card_code``) is
+    the same shape of value — the salon's own liability, held
+    since the card was sold — and settles the same way through
+    :mod:`checkout.giftcards`: looked up salon-scoped and
+    refused cleanly when the code is foreign, spent, or
+    exhausted, applied up to what is still due after deposits,
+    and recorded as its own ``gift_card`` tender on the sale.
     """
     from catalog.models import Product, StockMovement
     from checkout.deposits import (
         apply_deposits,
         held_total,
         reserve_deposits,
+    )
+    from checkout.giftcards import (
+        apply_gift_card,
+        card_refusal,
+        lookup_card,
     )
     from checkout.godaddy import begin_godaddy_payment
     from checkout.models import Payment, Sale, SaleItem
@@ -1656,6 +1669,17 @@ def _do_checkout(appt, payload):
     }
     if method != "godaddy" and method not in providers:
         return "unknown tender", None, None
+    gift_card = None
+    gift_code = str(payload.get("gift_card_code") or "").strip()
+    if gift_code:
+        # A gift card is this salon's own liability: the code
+        # must be one of this salon's cards, active, with value
+        # left — refused here, before any sale exists, in the
+        # same clean way as every other checkout refusal.
+        gift_card, lookup_error = lookup_card(salon, gift_code)
+        refusal = lookup_error or card_refusal(gift_card, gift_code)
+        if refusal:
+            return refusal, None, None
     visit = _visit_for(appt)
     if any(a.status == Appointment.Status.COMPLETED for a in visit):
         return "visit already completed", None, None
@@ -1710,12 +1734,23 @@ def _do_checkout(appt, payload):
     # less what the visit already has on file.
     deposit_applied = min(held_total(visit), sale.total)
     due = sale.total - deposit_applied
+    # A gift card settles next, like a deposit: value the salon
+    # already holds, applied up to what is still due — never
+    # more, so a card can part-pay a visit but never over-tender
+    # it. What remains is the chosen tender's charge.
+    gift_applied = (
+        min(gift_card.balance(), due) if gift_card is not None
+        else Decimal("0")
+    )
+    due -= gift_applied
     if method == "godaddy" and due > 0:
         try:
             pending = begin_godaddy_payment(sale, amount=due)
         except ValueError as exc:
             sale.delete()
             return str(exc), None, None
+        if gift_applied > 0:
+            apply_gift_card(sale, gift_card, gift_applied)
         if deposit_applied > 0:
             # The ticket awaits only the remainder; the deposits
             # reserve against it and settle with its charge.
@@ -1729,6 +1764,8 @@ def _do_checkout(appt, payload):
             return "tender failed", None, None
     if deposit_applied > 0:
         apply_deposits(sale, visit, deposit_applied)
+    if gift_applied > 0:
+        apply_gift_card(sale, gift_card, gift_applied)
     if due > 0:
         Payment.objects.create(
             sale=sale,
@@ -1779,8 +1816,10 @@ def day_book_checkout(request):
     if error:
         return JsonResponse({"ok": False, "error": error}, status=400)
     from checkout.deposits import deposit_amounts_for_sale
+    from checkout.giftcards import gift_card_amount_for_sale
 
     applied, reserved = deposit_amounts_for_sale(sale)
+    gift_applied = gift_card_amount_for_sale(sale)
     if pending is not None:
         # Awaiting GoDaddy: the ticket is recorded, the charge is
         # not. The answer carries the exact amount the desk keys
@@ -1803,11 +1842,15 @@ def day_book_checkout(request):
                 "deposit_held_label": (
                     _price_label(reserved) if reserved else ""
                 ),
+                "gift_card_applied": str(gift_applied),
+                "gift_card_applied_label": (
+                    _price_label(gift_applied) if gift_applied else ""
+                ),
                 "client_email": sale.client.email if sale.client_id else "",
             }
         )
     receipt = getattr(sale, "receipt", None)
-    amount_due = sale.total - applied
+    amount_due = sale.total - applied - gift_applied
     return JsonResponse(
         {
             "ok": True,
@@ -1818,10 +1861,48 @@ def day_book_checkout(request):
             "deposit_applied_label": (
                 _price_label(applied) if applied else ""
             ),
+            "gift_card_applied": str(gift_applied),
+            "gift_card_applied_label": (
+                _price_label(gift_applied) if gift_applied else ""
+            ),
             "amount_due": str(amount_due),
             "amount_due_label": _price_label(amount_due),
             "receipt_text": render_receipt_text(receipt) if receipt else "",
             "client_email": sale.client.email if sale.client_id else "",
+        }
+    )
+
+
+def day_book_gift_card(request):
+    """Gift card lookup for the till: a code, its state, its balance.
+
+    Salon-scoped, like every till read: a code this salon never
+    issued is simply not found, so a foreign card can never be
+    spent here. The desk sees the balance before checkout
+    applies the card — the spend itself is checkout's law
+    (:func:`_do_checkout`, through ``checkout.giftcards``).
+    """
+    from checkout.giftcards import lookup_card
+
+    salon = _first_salon()
+    code = (request.GET.get("code") or "").strip()
+    if salon is None or not code:
+        return JsonResponse(
+            {"ok": False, "error": "no gift card code"}, status=400
+        )
+    card, error = lookup_card(salon, code)
+    if error:
+        return JsonResponse({"ok": False, "error": error}, status=404)
+    balance = card.balance()
+    return JsonResponse(
+        {
+            "ok": True,
+            "code": card.code,
+            "status": card.status,
+            "status_label": card.get_status_display(),
+            "balance": str(balance),
+            "balance_label": _price_label(balance),
+            "recipient_name": card.recipient_name,
         }
     )
 
@@ -4315,10 +4396,13 @@ def pos(request):
     if request.method == "POST" and salon is not None:
         if request.POST.get("action") == "cashup":
             run_cashup(salon, day_start, timezone.now())
+        elif request.POST.get("action") == "gift_card_sale":
+            _pos_sell_gift_card(request, salon)
         return redirect("webui:pos")
 
     tender_rows, day_total = [], Decimal("0")
     sales_rows, cashups = [], []
+    gift_card_rows = []
     if salon is not None:
         labels = dict(Payment.Method.choices)
         totals = compute_tender_totals(salon, day_start, timezone.now())
@@ -4371,6 +4455,16 @@ def pos(request):
                     "breakdown": breakdown,
                 }
             )
+        from checkout.models import GiftCard
+
+        for card in salon.gift_cards.all()[:8]:
+            gift_card_rows.append(
+                {
+                    "card": card,
+                    "balance": card.balance(),
+                    "status_label": card.get_status_display(),
+                }
+            )
     return render(
         request,
         "webui/pos.html",
@@ -4382,8 +4476,44 @@ def pos(request):
             "day_total": day_total,
             "sales_rows": sales_rows,
             "cashups": cashups,
+            "gift_card_rows": gift_card_rows,
         },
     )
+
+
+def _pos_sell_gift_card(request, salon):
+    """Sell a gift card from the till: a one-line sale, settled
+    by the purchaser's tender, issuing an active card.
+
+    The sale is the backend lane's own flow — ``create_sale``,
+    :func:`checkout.giftcards.sell_gift_card` for the line, the
+    card, and its issue row, then ``complete_sale`` through the
+    provider-agnostic tender (cash at the till, or the salon's
+    own terminal as an external tender). A malformed amount or
+    tender simply sells nothing.
+    """
+    from checkout.giftcards import sell_gift_card
+    from checkout.payments import CashProvider, ExternalTenderProvider
+    from checkout.sales import complete_sale, create_sale
+
+    try:
+        amount = Decimal(request.POST.get("amount", ""))
+    except InvalidOperation:
+        return
+    providers = {"cash": CashProvider, "external": ExternalTenderProvider}
+    provider_cls = providers.get(request.POST.get("tender", "cash"))
+    if provider_cls is None or amount <= 0:
+        return
+    sale = create_sale(salon)
+    try:
+        sell_gift_card(
+            sale,
+            amount,
+            recipient_name=request.POST.get("recipient", ""),
+        )
+        complete_sale(sale, provider_cls())
+    except ValueError:
+        pass  # a guard refused; nothing was settled
 
 
 def products_page(request):
@@ -4653,10 +4783,13 @@ def _insights_report(salon, start, end):
         busiest_days(salon, start, end),
         key=lambda b: (-b.count, b.weekday),
     )
+    from checkout.giftcards import outstanding_liability
+
     return {
         "ledger": ledger,
         "totals": totals,
         "refund_count": refunds.refund_count,
+        "gift_card_liability": outstanding_liability(salon),
         "tender_rows": tender_rows,
         "tender_total": tenders.total,
         "tender_count": tenders.count,
@@ -4715,6 +4848,9 @@ def insights_page(request):
                 "total_gross_label": _money_label(report["totals"]["gross"]),
                 "total_refunds_label": _money_label(report["totals"]["refunds"]),
                 "total_net_label": _money_label(report["totals"]["net"]),
+                "gift_card_liability_label": _money_label(
+                    report["gift_card_liability"]
+                ),
                 "avg_ticket_label": _money_label(report["totals"]["avg_ticket"]),
                 "refund_count": report["refund_count"],
                 "tender_rows": [
