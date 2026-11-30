@@ -43,6 +43,7 @@ from bookings.daybook import sale_state_for as feed_sale_state_for
 from bookings.models import Appointment, AppointmentNote, Break, TurnEntry
 from bookings.turns import (
     call_next,
+    convert_to_appointment,
     eligible_staff,
     next_up,
     turns_taken_today,
@@ -1008,11 +1009,17 @@ _TURN_ACTIONS = {
 
 
 def _turn_actions_for(status):
-    return [
+    actions = [
         {"key": key, "label": label}
         for key, (label, from_statuses, _to) in _TURN_ACTIONS.items()
         if status in from_statuses
     ]
+    if status in (TurnEntry.Status.WAITING, TurnEntry.Status.CALLED):
+        # Book is not a status move — it converts the turn into a
+        # day-book appointment (bookings.turns.convert_to_appointment)
+        # and is handled specially in day_book_turn_action.
+        actions.append({"key": "book", "label": "Book"})
+    return actions
 
 
 def _turn_board(salon, day, tz):
@@ -1080,7 +1087,7 @@ def day_book_turn_call_next(request):
 
 @require_POST
 def day_book_turn_action(request, entry_id):
-    """Move one turn entry: seat / pass / left / done.
+    """Move one turn entry: seat / pass / left / done, or book it.
 
     Only the transitions the board offers for the entry's current
     status land; anything else is ignored (the desk is redirected
@@ -1094,6 +1101,16 @@ def day_book_turn_action(request, entry_id):
     )
     if entry is None:
         return HttpResponseNotFound("no such turn entry")
+    if request.POST.get("action") == "book":
+        # One tap: the turn becomes a day-book appointment. A
+        # refusal (no service or no stylist yet, already booked)
+        # leaves the entry exactly as it was — the desk is
+        # redirected back to the board either way.
+        try:
+            convert_to_appointment(entry)
+        except ValueError:
+            pass
+        return redirect("webui:daybook")
     spec = _TURN_ACTIONS.get(request.POST.get("action", ""))
     if spec is not None and entry.status in spec[1]:
         entry.status = spec[2]

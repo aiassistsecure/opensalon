@@ -15,7 +15,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from bookings.models import TurnEntry
+from bookings.models import Appointment, TurnEntry
 from saloncore.models import Salon, Service, ServiceCategory
 from team.models import RosterPattern, StaffMember
 
@@ -202,3 +202,54 @@ class TurnBoardTests(TestCase):
         self.assertEqual(resp.status_code, 404)
         entry.refresh_from_db()
         self.assertEqual(entry.status, TurnEntry.Status.WAITING)
+
+    # --- FT-5: book (turn -> appointment) ----------------------------
+
+    def test_board_offers_book_for_waiting_and_called(self):
+        self._entry("Waiting Guest")
+        self._entry("Called Guest", status=TurnEntry.Status.CALLED,
+                    assigned_staff=self.staff)
+        resp = self._board()
+        self.assertContains(resp, 'value="book"')
+        self.assertContains(resp, ">Book</button>")
+
+    def test_book_action_converts_the_turn(self):
+        entry = self._entry("Waiting Guest", service=self.service,
+                            assigned_staff=self.staff)
+        resp = self.client.post(
+            reverse("webui:daybook_turn_action", args=[entry.pk]),
+            {"action": "book"})
+        self.assertEqual(resp.status_code, 302)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.IN_SERVICE)
+        self.assertIsNotNone(entry.appointment)
+        appt = entry.appointment
+        self.assertEqual(appt.staff_member, self.staff)
+        self.assertEqual(appt.service, self.service)
+        self.assertEqual(appt.status, Appointment.Status.BOOKED)
+        self.assertEqual(appt.origin, Appointment.Origin.WALK_IN)
+        self.assertEqual(
+            appt.end - appt.start, datetime.timedelta(minutes=45))
+
+    def test_book_action_without_stylist_leaves_entry_waiting(self):
+        entry = self._entry("Waiting Guest", service=self.service)
+        resp = self.client.post(
+            reverse("webui:daybook_turn_action", args=[entry.pk]),
+            {"action": "book"})
+        self.assertEqual(resp.status_code, 302)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.WAITING)
+        self.assertIsNone(entry.appointment)
+        self.assertEqual(Appointment.objects.count(), 0)
+
+    def test_book_action_on_another_salons_entry_is_404(self):
+        other = Salon.objects.create(name="Other", timezone="UTC")
+        entry = self._entry("Elsewhere", salon=other, service=self.service,
+                            assigned_staff=self.staff)
+        resp = self.client.post(
+            reverse("webui:daybook_turn_action", args=[entry.pk]),
+            {"action": "book"})
+        self.assertEqual(resp.status_code, 404)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.WAITING)
+        self.assertEqual(Appointment.objects.count(), 0)

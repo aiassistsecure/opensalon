@@ -163,6 +163,13 @@ class TurnEntry(models.Model):
         StaffMember, on_delete=models.SET_NULL, null=True, blank=True,
         related_name="turn_entries_assigned"
     )
+    # The day-book appointment this turn became, when the desk
+    # converted it (bookings.turns.convert_to_appointment). NULL
+    # while the entry is only a queue entry; set exactly once.
+    appointment = models.ForeignKey(
+        Appointment, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="turn_entries"
+    )
     status = models.CharField(
         max_length=20, choices=Status.choices, default=Status.WAITING
     )

@@ -151,3 +151,105 @@ def call_next(salon, on_date):
         entry.save(update_fields=["assigned_staff", "status", "called_at", "updated_at"])
         return entry
     return None
+
+
+# --- Conversion: a turn becomes a day-book appointment -------------------
+#
+# One tap on the board turns a waiting/called queue entry into a
+# real appointment starting now, shaped exactly like the desk's
+# own booking (webui's _do_create): one client, one stylist, one
+# service, the service's name snapshotted verbatim, the end the
+# start plus the service's minutes, and no availability veto —
+# the guest is standing in the salon and the desk is seating
+# them, so the book records it and renders any overlap. The
+# appointment's origin is "walk_in": the channel that knows it
+# came from a turn says so.
+
+from datetime import timedelta
+
+from django.db import transaction
+
+from bookings.models import Appointment
+from clients.models import Client
+
+CONVERTIBLE_STATUSES = (TurnEntry.Status.WAITING, TurnEntry.Status.CALLED)
+
+
+def _client_for_turn(entry):
+    """The client a converted turn's appointment belongs to.
+
+    The codebase's find-or-create, as the online door does it:
+    an existing client of the salon matched by the entry's
+    phone wins; otherwise a client is created from the guest's
+    name and phone, the way the desk creates one for a new
+    walk-in. The appointment's client FK is required, so a
+    conversion always lands on one of these two.
+    """
+    if entry.phone:
+        client = Client.objects.filter(
+            salon=entry.salon, phone=entry.phone
+        ).first()
+        if client is not None:
+            return client
+    parts = entry.guest_name.strip().split(None, 1)
+    first = parts[0] if parts else ""
+    last = parts[1] if len(parts) > 1 else ""
+    return Client.objects.create(
+        salon=entry.salon, first_name=first, last_name=last,
+        phone=entry.phone,
+    )
+
+
+@transaction.atomic
+def convert_to_appointment(entry, *, now=None):
+    """Book ``entry`` into the day book as an appointment at ``now``.
+
+    Creates today's appointment for the entry's service with the
+    entry's stylist — ``assigned_staff`` when the turn has been
+    assigned, else the guest's ``requested_staff`` — starting at
+    ``now`` (defaults to the current time), lasting the service's
+    total minutes, status booked, origin walk-in. The entry
+    flips to in service, is credited to that stylist, is seated
+    at ``now``, and links the appointment it became.
+
+    Raises ``ValueError`` — writing nothing — when the entry has
+    already been converted, is no longer waiting or called, has
+    no service, or has no stylist yet (the desk seats/assigns
+    first, then books).
+    """
+    if entry.appointment_id is not None:
+        raise ValueError("This turn has already been booked.")
+    if entry.status not in CONVERTIBLE_STATUSES:
+        raise ValueError(
+            "Only a waiting or called turn can be booked."
+        )
+    if entry.service_id is None:
+        raise ValueError(
+            "This turn has no service yet — add one before booking."
+        )
+    stylist = entry.assigned_staff or entry.requested_staff
+    if stylist is None:
+        raise ValueError(
+            "This turn has no stylist yet — seat or assign it before booking."
+        )
+    start = now if now is not None else timezone.now()
+    minutes = entry.service.total_minutes or 60
+    appointment = Appointment.objects.create(
+        client=_client_for_turn(entry),
+        staff_member=stylist,
+        service=entry.service,
+        service_name=entry.service.name,
+        start=start,
+        end=start + timedelta(minutes=minutes),
+        status=Appointment.Status.BOOKED,
+        origin=Appointment.Origin.WALK_IN,
+    )
+    entry.appointment = appointment
+    entry.assigned_staff = stylist
+    entry.status = TurnEntry.Status.IN_SERVICE
+    if entry.seated_at is None:
+        entry.seated_at = start
+    entry.save(update_fields=[
+        "appointment", "assigned_staff", "status", "seated_at", "updated_at",
+    ])
+    return appointment
