@@ -110,6 +110,23 @@ class HeldDepositTests(DepositTestBase):
         self.assertEqual(held_total([self.appointment]), Decimal("0.00"))
         self.assertEqual(held_deposits([self.appointment]), [])
 
+    def test_day_book_deposits_batch_the_ledger_and_respect_sale_state(self):
+        self.make_deposit("30.00", ref="txn-older")
+        self.make_deposit("20.00", ref="txn-newer")
+        visit = [self.appointment]
+        settled_sale = self.make_sale()
+        apply_deposits(settled_sale, visit, Decimal("10.00"))
+        DepositApplication.objects.filter(sale=settled_sale).update(sale=None)
+        reserve_deposits(self.make_sale(), visit, Decimal("5.00"))
+        voided_sale = self.make_sale()
+        reserve_deposits(voided_sale, visit, Decimal("7.00"))
+        voided_sale.status = Sale.Status.VOIDED
+        voided_sale.save(update_fields=["status"])
+
+        with self.assertNumQueries(3):
+            available = available_by_appointment(visit)
+        self.assertEqual(available, {self.appointment.pk: Decimal("35.00")})
+
 
 class ApplyDepositTests(DepositTestBase):
     def test_apply_settles_as_deposit_tender_and_spends_once(self):
