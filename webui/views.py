@@ -1595,6 +1595,16 @@ def current_member(request):
     return StaffMember.objects.filter(pk=pk, active=True).first()
 
 
+def _establish_sign_in(request, member):
+    """The one session write an account sign-in makes.
+
+    Shared by the sign-in page and the in-app sign-in modal, so
+    both doors establish exactly the same identity: the member's
+    pk in the session, nothing more (see the accounts note above).
+    """
+    request.session["staff_member_id"] = member.pk
+
+
 def sign_in(request):
     error = ""
     if request.method == "POST":
@@ -1610,10 +1620,40 @@ def sign_in(request):
             else None
         )
         if member is not None:
-            request.session["staff_member_id"] = member.pk
+            _establish_sign_in(request, member)
             return redirect("webui:my_day")
         error = "That email and PIN don't match an account — check both and try again."
     return render(request, "webui/signin.html", {"error": error})
+
+
+@require_POST
+def sign_in_pin(request):
+    """In-app modal sign-in: the time-clock PIN alone names the
+    account (founder, 2026-11-30 — "email is implied and pin is
+    unique").
+
+    The salon is the deployment's own, exactly as the time clock
+    reads it, and the member is resolved by the clock's own
+    _clock_member — PINs are unique per salon, so a match is the
+    person. Success establishes the same session the sign-in page
+    establishes and answers JSON; the modal dismisses and the page
+    refreshes where it stands — no redirect chain to loop. A
+    wrong PIN gets the clock's one generic answer; the modal
+    never says who exists.
+    """
+    try:
+        payload = json.loads(request.body.decode("utf-8"))
+        pin = str(payload["pin"])
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        return JsonResponse({"ok": False, "error": "bad payload"}, status=400)
+    member = _clock_member(_first_salon(), pin)
+    if member is None:
+        return JsonResponse(
+            {"ok": False, "error": "That PIN doesn't match anyone on the team."},
+            status=400,
+        )
+    _establish_sign_in(request, member)
+    return JsonResponse({"ok": True, "member": member.display_name})
 
 
 def sign_out(request):

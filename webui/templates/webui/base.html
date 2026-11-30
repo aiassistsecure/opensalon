@@ -65,7 +65,7 @@
     </div>
     {% else %}
     <div class="account-card">
-      <a href="{% url 'webui:sign_in' %}">Stylist sign-in</a>
+      <a href="{% url 'webui:sign_in' %}" id="signInLink">Stylist sign-in</a>
     </div>
     {% endif %}
   </aside>
@@ -211,6 +211,40 @@
         <button type="button" class="btn-ghost" id="clockBack">Not you?</button>
         <button type="button" class="btn-grad grow" id="clockAction">Clock in</button>
       </div>
+    </div>
+    {% csrf_token %}
+  </div>
+</div>
+
+<div class="book-modal hidden" id="signInModal" role="dialog" aria-modal="true" aria-label="Stylist sign-in"
+     data-signin-url="{% url 'webui:sign_in_pin' %}">
+  <div class="book-card glass-card si-panel">
+    <div class="book-card-head">
+      <h2>Stylist sign-in</h2>
+      <button type="button" class="rail-close" id="siClose" aria-label="Close">✕</button>
+    </div>
+    <p class="si-sub">Your PIN is the key — it names you, nobody else.</p>
+    <label class="clock-pin-label si-label" for="siPin">Enter your PIN</label>
+    <input type="password" id="siPin" class="clock-pin-input si-pin-input" inputmode="numeric"
+           autocomplete="off" maxlength="8" aria-describedby="siErr">
+    <div class="pin-pad si-pad" id="siPad">
+      <button type="button" data-digit="1">1</button>
+      <button type="button" data-digit="2">2</button>
+      <button type="button" data-digit="3">3</button>
+      <button type="button" data-digit="4">4</button>
+      <button type="button" data-digit="5">5</button>
+      <button type="button" data-digit="6">6</button>
+      <button type="button" data-digit="7">7</button>
+      <button type="button" data-digit="8">8</button>
+      <button type="button" data-digit="9">9</button>
+      <button type="button" data-act="clear">C</button>
+      <button type="button" data-digit="0">0</button>
+      <button type="button" data-act="back" aria-label="Delete last digit">⌫</button>
+    </div>
+    <p class="book-err hidden" id="siErr" role="alert"></p>
+    <div class="book-actions">
+      <button type="button" class="btn-ghost" id="siCancel">Cancel</button>
+      <button type="button" class="btn-grad grow" id="siEnter">Sign in</button>
     </div>
     {% csrf_token %}
   </div>

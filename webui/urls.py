@@ -34,6 +34,7 @@ urlpatterns = [
     path("daybook/checkout/", views.day_book_checkout, name="daybook_checkout"),
     path("clock/status/", views.clock_status, name="clock_status"),
     path("signin/", views.sign_in, name="sign_in"),
+    path("signin/pin/", views.sign_in_pin, name="sign_in_pin"),
     path("signout/", views.sign_out, name="sign_out"),
     path("my-day/", views.my_day, name="my_day"),
     path("clock/toggle/", views.clock_toggle, name="clock_toggle"),
