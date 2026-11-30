@@ -32,9 +32,14 @@ maps section by section (salons, then categories/levels, then
 services, prices, clients, notes, staff) and never writes the file's
 ids into the database.
 
-Idempotent: every record is written with ``update_or_create`` keyed
-by its natural identity, so re-running an import updates in place
-and creates nothing twice:
+Idempotent: every record is keyed by its natural identity, so
+re-running an import updates in place and creates nothing twice.
+The write itself follows the ``import_clients`` pattern: each
+section preloads its stored rows once, partitions the file's
+rows against them in memory, writes new rows in bulk batches,
+and keeps the per-row write only for rows whose defaults
+actually changed (the ``get_or_create`` sections below never
+update an existing row at all):
 
 - Salon            <- name
 - ServiceCategory  <- (salon, name)
@@ -408,7 +413,8 @@ import json
 from decimal import Decimal, InvalidOperation
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models import Q
 from django.db.models.query import QuerySet as PlainQuerySet
 from django.utils.dateparse import parse_date, parse_datetime, parse_time
 from django.utils.timezone import is_naive
@@ -481,9 +487,7 @@ KNOWN_KEYS = {
                      "created_at"},
     "staff_members": {"id", "salon_id", "external_id", "display_name",
                       "staff_level_id", "online_bookable", "active",
-                      "pin", "email", "daily_service_goal",
-                      "payroll_commission_rate",
-                      "payroll_fallback_hourly_rate"},
+                      "pin", "email", "daily_service_goal"},
     "staff_services": {"id", "staff_member_id",
                        "staff_member_external_id", "service_id",
                        "service_external_id", "enabled"},
@@ -1510,6 +1514,100 @@ def _restore_sent_at(obj, raw):
         obj.sent_at = parsed
 
 
+def _flush_creates(model, batch, bulk_ok):
+    """Write a batch of new rows in one multi-row insert.
+
+    The write is base-class ``QuerySet.bulk_create`` — the
+    StrictConstraints guard's own ``super()`` write — called
+    directly, skipping the guard's per-instance
+    ``validate_constraints()``. That skip is caller-validated,
+    not casual (the ``import_clients`` pattern): the caller has
+    already proven every key in the batch absent from a complete
+    preload of the section's stored rows, so the validation's
+    per-row SELECTs would only re-ask what the preload already
+    answered. On NEDB that per-row read chain — not the write —
+    is the throughput wall. Falls back to per-row saves if the
+    backend refuses the batch, or up front when the backend
+    cannot return the new rows' ids (later sections key off
+    them), so such a backend still imports correctly, just
+    slower. The savepoint around the attempt lets a refused
+    batch roll back cleanly inside ``handle``'s atomic block so
+    the fallback can run (on backends without savepoints the
+    nested atomic is a pass-through and a refused statement
+    poisons nothing).
+    """
+    if not batch:
+        return
+    if bulk_ok:
+        try:
+            with transaction.atomic():
+                PlainQuerySet.bulk_create(
+                    model.objects.all(), batch, batch_size=200)
+            return
+        except Exception:
+            pass
+    for obj in batch:
+        obj.save()
+
+
+class _Partition:
+    """One section's preload + in-memory partition state.
+
+    Mirrors the preview twins' planned-state fold: ``by_key``
+    maps the section's natural identity to the stored or pending
+    instance, and ``states`` maps each instance to the defaults
+    last landed for it, so an incoming row is judged new /
+    unchanged / changed in memory instead of with a
+    select+write per row. New rows collect in ``pending`` and
+    are written by :func:`_flush_creates` at the end of the
+    section — before any later section resolves them as parents.
+    """
+
+    def __init__(self):
+        self.by_key = {}
+        self.states = {}
+        self.pending = []
+
+    def seed(self, key, obj, state):
+        if key not in self.by_key:
+            self.by_key[key] = obj
+            self.states[id(obj)] = state
+
+    def alias(self, key, obj):
+        """Register ``obj`` under a second identity key (the
+        dual created_at / no-created_at lookups of the sales
+        family), without displacing an existing registration."""
+        self.by_key.setdefault(key, obj)
+
+    def apply(self, key, obj, defaults, *, update=True):
+        """Partition one row; return ``(instance, created)``.
+
+        ``obj`` is the unsaved instance built from the row, used
+        only when the row is new. With ``update=False`` (the
+        get_or_create sections) an existing row is returned
+        untouched, never updated. A changed row keeps the per-row
+        write: the defaults are set on the stored instance and
+        saved; a row created earlier in this same file and not
+        yet flushed just folds the new defaults into the pending
+        instance.
+        """
+        current = self.by_key.get(key)
+        if current is None:
+            self.by_key[key] = obj
+            self.states[id(obj)] = dict(defaults)
+            self.pending.append(obj)
+            return obj, True
+        if update and any(
+                self.states[id(current)].get(field) != value
+                for field, value in defaults.items()):
+            for field, value in defaults.items():
+                setattr(current, field, value)
+            if current.pk is not None:
+                current.save()
+            self.states[id(current)].update(defaults)
+        return current, False
+
+
 # Slice-1 preview sections: salon profile/settings plus the
 # price-book group. All other sections stay shape-only in dry-run.
 PREVIEW_SECTIONS = (
@@ -1788,14 +1886,7 @@ def _build_slice2_previews(data):
                             if m.staff_level_id is not None else None),
             "online_bookable": m.online_bookable, "active": m.active,
             "pin": m.pin, "email": m.email,
-            "daily_service_goal": str(m.daily_service_goal),
-            "payroll_commission_rate": (
-                str(m.payroll_commission_rate)
-                if m.payroll_commission_rate is not None else None),
-            "payroll_fallback_hourly_rate": (
-                str(m.payroll_fallback_hourly_rate)
-                if m.payroll_fallback_hourly_rate is not None
-                else None)}
+            "daily_service_goal": str(m.daily_service_goal)}
     for i, row in enumerate(data["staff_members"]):
         _preview_tally(previews["staff_members"], planned,
                        file_staff.get(str(row["id"])), {
@@ -1809,15 +1900,7 @@ def _build_slice2_previews(data):
                            "pin": row.get("pin", ""),
                            "email": row.get("email", ""),
                            "daily_service_goal": str(
-                               row.get("daily_service_goal", "300.00")),
-                           "payroll_commission_rate": (
-                               str(row["payroll_commission_rate"])
-                               if row.get("payroll_commission_rate")
-                               is not None else None),
-                           "payroll_fallback_hourly_rate": (
-                               str(row["payroll_fallback_hourly_rate"])
-                               if row.get("payroll_fallback_hourly_rate")
-                               is not None else None)}, i)
+                               row.get("daily_service_goal", "300.00"))}, i)
 
     db_cat = {c.pk: (c.salon.name, c.name)
               for c in ServiceCategory.objects.select_related("salon")}
@@ -2657,52 +2740,127 @@ class Command(BaseCommand):
             return
 
         # Phase 2: write (all references/required data already proven).
+        #
+        # The write follows the import_clients pattern: each
+        # section preloads its stored rows once into a _Partition,
+        # judges every file row against it in memory, writes new
+        # rows in one bulk batch at the end of the section, and
+        # keeps the per-row write only for changed rows (the
+        # get_or_create sections never update, exactly as before).
+        # The created_at re-stamps keep their per-row calls — the
+        # helpers issue no query when the stored value already
+        # matches — except on just-created rows, whose stamp is
+        # applied right after the section's flush (a pending row
+        # has no pk to stamp) with the same helpers.
+        bulk_ok = connection.features.can_return_rows_from_bulk_insert
+
+        def tick(seen, total, noun):
+            if total >= 1000 and seen % 500 == 0:
+                self.stdout.write(
+                    f"  ... {seen} / {total} {noun} processed")
+
+        salon_part = _Partition()
+        for salon in Salon.objects.all():
+            salon_part.seed(salon.name, salon, {
+                "timezone": salon.timezone, "currency": salon.currency,
+                "payroll_commission_rate": str(
+                    salon.payroll_commission_rate),
+                "payroll_fallback_hourly_rate": str(
+                    salon.payroll_fallback_hourly_rate),
+                "tagline": salon.tagline, "logo_url": salon.logo_url,
+                "primary_color": salon.primary_color,
+                "accent_color": salon.accent_color})
         salons = {}
-        for row in data["salons"]:
-            obj, _ = Salon.objects.update_or_create(
-                name=row["name"],
-                defaults={
-                    "timezone": row.get("timezone", "UTC"),
-                    "currency": row.get("currency", "USD"),
-                    "payroll_commission_rate": row.get(
-                        "payroll_commission_rate", "0.4300"),
-                    "payroll_fallback_hourly_rate": row.get(
-                        "payroll_fallback_hourly_rate", "15.00"),
-                    "tagline": row.get("tagline", ""),
-                    "logo_url": row.get("logo_url", ""),
-                    "primary_color": row.get("primary_color", ""),
-                    "accent_color": row.get("accent_color", ""),
-                },
-            )
-            _restore_created_at(obj, row.get("created_at"))
+        restores = []
+        total = len(data["salons"])
+        for seen, row in enumerate(data["salons"], 1):
+            tick(seen, total, "salons")
+            defaults = {
+                "timezone": row.get("timezone", "UTC"),
+                "currency": row.get("currency", "USD"),
+                "payroll_commission_rate": row.get(
+                    "payroll_commission_rate", "0.4300"),
+                "payroll_fallback_hourly_rate": row.get(
+                    "payroll_fallback_hourly_rate", "15.00"),
+                "tagline": row.get("tagline", ""),
+                "logo_url": row.get("logo_url", ""),
+                "primary_color": row.get("primary_color", ""),
+                "accent_color": row.get("accent_color", ""),
+            }
+            obj, created = salon_part.apply(
+                row["name"], Salon(name=row["name"], **defaults),
+                defaults)
+            if created:
+                restores.append((obj, row.get("created_at")))
+            else:
+                _restore_created_at(obj, row.get("created_at"))
             salons[row["id"]] = obj
+        _flush_creates(Salon, salon_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
+        cat_part = _Partition()
+        for category in ServiceCategory.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            cat_part.seed((category.salon_id, category.name), category, {
+                "sort_order": category.sort_order,
+                "active": category.active})
         categories = {}
-        for row in data["service_categories"]:
-            obj, _ = ServiceCategory.objects.update_or_create(
-                salon=_ref(salons, row["salon_id"], "salon"),
-                name=row["name"],
-                defaults={
-                    "sort_order": row.get("sort_order", 0),
-                    "active": row["active"],
-                },
-            )
+        total = len(data["service_categories"])
+        for seen, row in enumerate(data["service_categories"], 1):
+            tick(seen, total, "service_categories")
+            salon = _ref(salons, row["salon_id"], "salon")
+            defaults = {
+                "sort_order": row.get("sort_order", 0),
+                "active": row["active"],
+            }
+            obj, _created = cat_part.apply(
+                (salon.pk, row["name"]),
+                ServiceCategory(salon=salon, name=row["name"], **defaults),
+                defaults)
             categories[row["id"]] = obj
+        _flush_creates(ServiceCategory, cat_part.pending, bulk_ok)
 
+        level_part = _Partition()
+        for level in StaffLevel.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            level_part.seed((level.salon_id, level.name), level, {
+                "sort_order": level.sort_order, "active": level.active})
         levels = {}
-        for row in data["staff_levels"]:
-            obj, _ = StaffLevel.objects.update_or_create(
-                salon=_ref(salons, row["salon_id"], "salon"),
-                name=row["name"],
-                defaults={
-                    "sort_order": row.get("sort_order", 0),
-                    "active": row["active"],
-                },
-            )
+        total = len(data["staff_levels"])
+        for seen, row in enumerate(data["staff_levels"], 1):
+            tick(seen, total, "staff_levels")
+            salon = _ref(salons, row["salon_id"], "salon")
+            defaults = {
+                "sort_order": row.get("sort_order", 0),
+                "active": row["active"],
+            }
+            obj, _created = level_part.apply(
+                (salon.pk, row["name"]),
+                StaffLevel(salon=salon, name=row["name"], **defaults),
+                defaults)
             levels[row["id"]] = obj
+        _flush_creates(StaffLevel, level_part.pending, bulk_ok)
 
+        svc_part = _Partition()
+        for svc in Service.objects.filter(
+                Q(external_id__gt="")
+                | Q(category_id__in=[c.pk for c in categories.values()])
+                ).select_related("category"):
+            state = {
+                "name": svc.name, "category": svc.category,
+                "description": svc.description,
+                "service_minutes": svc.service_minutes,
+                "processing_minutes": svc.processing_minutes,
+                "finishing_minutes": svc.finishing_minutes,
+                "active": svc.active, "payload": svc.payload}
+            if svc.external_id:
+                svc_part.seed(("ext", svc.external_id), svc, state)
+            svc_part.seed(("cat", svc.category_id, svc.name), svc, state)
         services = {}
-        for row in data["services"]:
+        total = len(data["services"])
+        for seen, row in enumerate(data["services"], 1):
+            tick(seen, total, "services")
             defaults = {
                 "name": row["name"],
                 "category": _ref(categories, row["category_id"], "category"),
@@ -2716,40 +2874,79 @@ class Command(BaseCommand):
                 defaults["payload"] = row["payload"]
             external_id = _norm_id(row.get("external_id")) or ""
             if external_id:
-                obj, _ = Service.objects.update_or_create(
-                    external_id=external_id, defaults=defaults)
+                obj, _created = svc_part.apply(
+                    ("ext", external_id),
+                    Service(external_id=external_id, **defaults), defaults)
             else:
-                obj, _ = Service.objects.update_or_create(
-                    category=defaults["category"], name=row["name"],
-                    defaults=defaults)
+                obj, _created = svc_part.apply(
+                    ("cat", defaults["category"].pk, row["name"]),
+                    Service(**defaults), defaults)
+            svc_part.alias(
+                ("cat", defaults["category"].pk, row["name"]), obj)
+            if external_id:
+                svc_part.alias(("ext", external_id), obj)
             services[row["id"]] = obj
+        _flush_creates(Service, svc_part.pending, bulk_ok)
 
+        price_part = _Partition()
+        for price in ServicePrice.objects.filter(
+                service_id__in=[s.pk for s in services.values()]):
+            price_part.seed(
+                (price.service_id, price.staff_level_id), price, {
+                    "amount": price.amount, "is_from": price.is_from,
+                    "active": price.active})
         prices = {}
         prices_by_pair = {}
-        for row in data["service_prices"]:
+        total = len(data["service_prices"])
+        for seen, row in enumerate(data["service_prices"], 1):
+            tick(seen, total, "service_prices")
             try:
                 amount = Decimal(str(row["amount"]))
             except (InvalidOperation, ValueError, KeyError) as exc:
                 raise CommandError(
                     f"Bad service_prices amount: {row.get('amount')!r}."
                 ) from exc
-            price_obj, _ = ServicePrice.objects.update_or_create(
-                service=_ref(services, row["service_id"], "service"),
-                staff_level=_ref(levels, row["staff_level_id"], "staff_level"),
-                defaults={
-                    "amount": amount,
-                    "is_from": row["is_from"],
-                    "active": row["active"],
-                },
-            )
+            service = _ref(services, row["service_id"], "service")
+            level = _ref(levels, row["staff_level_id"], "staff_level")
+            defaults = {
+                "amount": amount,
+                "is_from": row["is_from"],
+                "active": row["active"],
+            }
+            price_obj, _created = price_part.apply(
+                (service.pk, level.pk),
+                ServicePrice(service=service, staff_level=level,
+                             **defaults),
+                defaults)
             if row.get("id") is not None:
                 prices[row["id"]] = price_obj
             prices_by_pair[
                 (price_obj.service_id, price_obj.staff_level_id)
             ] = price_obj
+        _flush_creates(ServicePrice, price_part.pending, bulk_ok)
 
+        client_part = _Partition()
+        for client in Client.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            state = {
+                "first_name": client.first_name,
+                "last_name": client.last_name, "email": client.email,
+                "phone": client.phone, "sms_opt_in": client.sms_opt_in,
+                "email_opt_in": client.email_opt_in,
+                "active": client.active, "payload": client.payload}
+            if client.external_id:
+                client_part.seed(
+                    (client.salon_id, "ext", client.external_id),
+                    client, state)
+            client_part.seed(
+                (client.salon_id, "name", client.first_name,
+                 client.last_name, client.email, client.phone),
+                client, state)
         clients = {}
-        for row in data["clients"]:
+        restores = []
+        total = len(data["clients"])
+        for seen, row in enumerate(data["clients"], 1):
+            tick(seen, total, "clients")
             defaults = {
                 "first_name": row["first_name"],
                 "last_name": row["last_name"],
@@ -2764,27 +2961,75 @@ class Command(BaseCommand):
             salon = _ref(salons, row["salon_id"], "salon")
             external_id = _norm_id(row.get("external_id")) or ""
             if external_id:
-                obj, _ = Client.objects.update_or_create(
-                    salon=salon, external_id=external_id, defaults=defaults)
+                obj, created = client_part.apply(
+                    (salon.pk, "ext", external_id),
+                    Client(salon=salon, external_id=external_id,
+                           **defaults),
+                    defaults)
             else:
-                obj, _ = Client.objects.update_or_create(
-                    salon=salon, first_name=row["first_name"],
-                    last_name=row["last_name"], email=defaults["email"],
-                    phone=defaults["phone"], defaults=defaults)
-            _restore_created_at(obj, row.get("created_at"))
+                obj, created = client_part.apply(
+                    (salon.pk, "name", row["first_name"],
+                     row["last_name"], defaults["email"],
+                     defaults["phone"]),
+                    Client(salon=salon, **defaults), defaults)
+            client_part.alias(
+                (salon.pk, "name", row["first_name"], row["last_name"],
+                 defaults["email"], defaults["phone"]), obj)
+            if external_id:
+                client_part.alias((salon.pk, "ext", external_id), obj)
+            if created:
+                restores.append((obj, row.get("created_at")))
+            else:
+                _restore_created_at(obj, row.get("created_at"))
             clients[row["id"]] = obj
+        _flush_creates(Client, client_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["client_notes"]:
-            obj, _ = ClientNote.objects.update_or_create(
-                client=_ref(clients, row["client_id"], "client"),
-                body=row["body"],
-                author_name=row.get("author_name", ""),
-                defaults={},
-            )
-            _restore_created_at(obj, row.get("created_at"))
+        note_part = _Partition()
+        for note in ClientNote.objects.filter(
+                client_id__in=[c.pk for c in clients.values()]):
+            note_part.seed(
+                (note.client_id, note.body, note.author_name), note, {})
+        restores = []
+        total = len(data["client_notes"])
+        for seen, row in enumerate(data["client_notes"], 1):
+            tick(seen, total, "client_notes")
+            client = _ref(clients, row["client_id"], "client")
+            obj, created = note_part.apply(
+                (client.pk, row["body"], row.get("author_name", "")),
+                ClientNote(client=client, body=row["body"],
+                           author_name=row.get("author_name", "")),
+                {})
+            if created:
+                restores.append((obj, row.get("created_at")))
+            else:
+                _restore_created_at(obj, row.get("created_at"))
+        _flush_creates(ClientNote, note_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
+        staff_part = _Partition()
+        for member in StaffMember.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]
+                ).select_related("staff_level"):
+            state = {
+                "display_name": member.display_name,
+                "staff_level": member.staff_level,
+                "online_bookable": member.online_bookable,
+                "active": member.active, "pin": member.pin,
+                "email": member.email}
+            if member.external_id:
+                staff_part.seed(
+                    (member.salon_id, "ext", member.external_id),
+                    member, state)
+            staff_part.seed(
+                (member.salon_id, "name", member.display_name),
+                member, state)
         staff_members = {}
-        for row in data["staff_members"]:
+        total = len(data["staff_members"])
+        for seen, row in enumerate(data["staff_members"], 1):
+            tick(seen, total, "staff_members")
             defaults = {
                 "display_name": row["display_name"],
                 "staff_level": (
@@ -2797,27 +3042,39 @@ class Command(BaseCommand):
                 "email": row.get("email", ""),
                 "daily_service_goal": row.get(
                     "daily_service_goal", "300.00"),
-                "payroll_commission_rate": row.get(
-                    "payroll_commission_rate"),
-                "payroll_fallback_hourly_rate": row.get(
-                    "payroll_fallback_hourly_rate"),
             }
             salon = _ref(salons, row["salon_id"], "salon")
             external_id = _norm_id(row.get("external_id")) or ""
             if external_id:
-                obj, _ = StaffMember.objects.update_or_create(
-                    salon=salon, external_id=external_id, defaults=defaults)
+                obj, _created = staff_part.apply(
+                    (salon.pk, "ext", external_id),
+                    StaffMember(salon=salon, external_id=external_id,
+                                **defaults),
+                    defaults)
             else:
-                obj, _ = StaffMember.objects.update_or_create(
-                    salon=salon, display_name=row["display_name"],
-                    defaults=defaults)
+                obj, _created = staff_part.apply(
+                    (salon.pk, "name", row["display_name"]),
+                    StaffMember(salon=salon, **defaults), defaults)
+            staff_part.alias(
+                (salon.pk, "name", row["display_name"]), obj)
+            if external_id:
+                staff_part.alias((salon.pk, "ext", external_id), obj)
             staff_members[row["id"]] = obj
+        _flush_creates(StaffMember, staff_part.pending, bulk_ok)
 
         clients_by_ext = _by_external(data["clients"], clients)
         staff_by_ext = _by_external(data["staff_members"], staff_members)
         services_by_ext = _by_external(data["services"], services)
 
-        for row in data["staff_services"]:
+        link_part = _Partition()
+        for link in StaffService.objects.filter(
+                staff_member_id__in=[m.pk for m in staff_members.values()]):
+            link_part.seed(
+                (link.staff_member_id, link.service_id), link,
+                {"enabled": link.enabled})
+        total = len(data["staff_services"])
+        for seen, row in enumerate(data["staff_services"], 1):
+            tick(seen, total, "staff_services")
             staff_member = _resolve_appt_ref(
                 staff_members, staff_by_ext, row,
                 "staff_member_id", "staff_member_external_id",
@@ -2825,13 +3082,38 @@ class Command(BaseCommand):
             service = _resolve_appt_ref(
                 services, services_by_ext, row,
                 "service_id", "service_external_id", "service")
-            StaffService.objects.update_or_create(
-                staff_member=staff_member, service=service,
-                defaults={"enabled": row["enabled"]},
-            )
+            defaults = {"enabled": row["enabled"]}
+            link_part.apply(
+                (staff_member.pk, service.pk),
+                StaffService(staff_member=staff_member, service=service,
+                             **defaults),
+                defaults)
+        _flush_creates(StaffService, link_part.pending, bulk_ok)
 
+        appt_part = _Partition()
+        for appt in Appointment.objects.filter(
+                Q(external_id__gt="")
+                | Q(client_id__in=[c.pk for c in clients.values()])
+                ).select_related("client", "staff_member", "service"):
+            state = {
+                "client": appt.client, "staff_member": appt.staff_member,
+                "service": appt.service,
+                "service_name": appt.service_name, "start": appt.start,
+                "end": appt.end, "status": appt.status,
+                "origin": appt.origin,
+                "price_override": appt.price_override,
+                "payload": appt.payload}
+            if appt.external_id:
+                appt_part.seed(("ext", appt.external_id), appt, state)
+            appt_part.seed(
+                ("appt", appt.client_id, appt.staff_member_id,
+                 appt.start, appt.end),
+                appt, state)
         appointments = {}
-        for row in data["appointments"]:
+        restores = []
+        total = len(data["appointments"])
+        for seen, row in enumerate(data["appointments"], 1):
+            tick(seen, total, "appointments")
             client = _resolve_appt_ref(
                 clients, clients_by_ext, row,
                 "client_id", "client_external_id", "client")
@@ -2864,66 +3146,139 @@ class Command(BaseCommand):
                 defaults["payload"] = row["payload"]
             external_id = _norm_id(row.get("external_id")) or ""
             if external_id:
-                obj, _ = Appointment.objects.update_or_create(
-                    external_id=external_id, defaults=defaults)
+                obj, created = appt_part.apply(
+                    ("ext", external_id),
+                    Appointment(external_id=external_id, **defaults),
+                    defaults)
             else:
-                obj, _ = Appointment.objects.update_or_create(
-                    client=client, staff_member=staff_member,
-                    start=defaults["start"], end=defaults["end"],
-                    defaults={
-                        k: v for k, v in defaults.items()
-                        if k not in ("client", "staff_member",
-                                     "start", "end")
-                    })
-            _restore_created_at(obj, row.get("created_at"))
+                obj, created = appt_part.apply(
+                    ("appt", client.pk, staff_member.pk,
+                     defaults["start"], defaults["end"]),
+                    Appointment(**defaults), defaults)
+            appt_part.alias(
+                ("appt", client.pk, staff_member.pk, defaults["start"],
+                 defaults["end"]), obj)
+            if external_id:
+                appt_part.alias(("ext", external_id), obj)
+            if created:
+                restores.append((obj, row.get("created_at")))
+            else:
+                _restore_created_at(obj, row.get("created_at"))
             appointments[row["id"]] = obj
+        _flush_creates(Appointment, appt_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["appointment_notes"]:
-            obj, _ = AppointmentNote.objects.update_or_create(
-                appointment=_ref(
-                    appointments, row["appointment_id"], "appointment"),
-                body=row["body"],
-                author_name=row.get("author_name", ""),
-                defaults={},
-            )
-            _restore_created_at(obj, row.get("created_at"))
+        appt_note_part = _Partition()
+        for note in AppointmentNote.objects.filter(
+                appointment_id__in=[a.pk for a in appointments.values()]):
+            appt_note_part.seed(
+                (note.appointment_id, note.body, note.author_name),
+                note, {})
+        restores = []
+        total = len(data["appointment_notes"])
+        for seen, row in enumerate(data["appointment_notes"], 1):
+            tick(seen, total, "appointment_notes")
+            appointment = _ref(
+                appointments, row["appointment_id"], "appointment")
+            obj, created = appt_note_part.apply(
+                (appointment.pk, row["body"],
+                 row.get("author_name", "")),
+                AppointmentNote(appointment=appointment, body=row["body"],
+                                author_name=row.get("author_name", "")),
+                {})
+            if created:
+                restores.append((obj, row.get("created_at")))
+            else:
+                _restore_created_at(obj, row.get("created_at"))
+        _flush_creates(AppointmentNote, appt_note_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["roster_patterns"]:
+        roster_part = _Partition()
+        for pattern in RosterPattern.objects.filter(
+                staff_member_id__in=[m.pk for m in staff_members.values()]):
+            roster_part.seed(
+                (pattern.staff_member_id, pattern.weekday,
+                 pattern.start_time, pattern.end_time),
+                pattern, {"active": pattern.active})
+        total = len(data["roster_patterns"])
+        for seen, row in enumerate(data["roster_patterns"], 1):
+            tick(seen, total, "roster_patterns")
             staff_member = _resolve_appt_ref(
                 staff_members, staff_by_ext, row,
                 "staff_member_id", "staff_member_external_id",
                 "staff_member")
-            RosterPattern.objects.update_or_create(
-                staff_member=staff_member,
-                weekday=row["weekday"],
-                start_time=parse_time(row["start_time"]),
-                end_time=parse_time(row["end_time"]),
-                defaults={"active": row["active"]},
-            )
+            defaults = {"active": row["active"]}
+            roster_part.apply(
+                (staff_member.pk, row["weekday"],
+                 parse_time(row["start_time"]),
+                 parse_time(row["end_time"])),
+                RosterPattern(
+                    staff_member=staff_member, weekday=row["weekday"],
+                    start_time=parse_time(row["start_time"]),
+                    end_time=parse_time(row["end_time"]), **defaults),
+                defaults)
+        _flush_creates(RosterPattern, roster_part.pending, bulk_ok)
 
-        for row in data["shift_overrides"]:
+        shift_part = _Partition()
+        for override in ShiftOverride.objects.filter(
+                staff_member_id__in=[m.pk for m in staff_members.values()]):
+            shift_part.seed(
+                (override.staff_member_id, override.date), override, {
+                    "is_off": override.is_off,
+                    "start_time": override.start_time,
+                    "end_time": override.end_time})
+        total = len(data["shift_overrides"])
+        for seen, row in enumerate(data["shift_overrides"], 1):
+            tick(seen, total, "shift_overrides")
             staff_member = _resolve_appt_ref(
                 staff_members, staff_by_ext, row,
                 "staff_member_id", "staff_member_external_id",
                 "staff_member")
-            ShiftOverride.objects.update_or_create(
-                staff_member=staff_member,
-                date=parse_date(row["date"]),
-                defaults={
-                    "is_off": row["is_off"],
-                    "start_time": (
-                        parse_time(row["start_time"])
-                        if row.get("start_time") is not None else None
-                    ),
-                    "end_time": (
-                        parse_time(row["end_time"])
-                        if row.get("end_time") is not None else None
-                    ),
-                },
-            )
+            defaults = {
+                "is_off": row["is_off"],
+                "start_time": (
+                    parse_time(row["start_time"])
+                    if row.get("start_time") is not None else None
+                ),
+                "end_time": (
+                    parse_time(row["end_time"])
+                    if row.get("end_time") is not None else None
+                ),
+            }
+            shift_part.apply(
+                (staff_member.pk, parse_date(row["date"])),
+                ShiftOverride(staff_member=staff_member,
+                              date=parse_date(row["date"]), **defaults),
+                defaults)
+        _flush_creates(ShiftOverride, shift_part.pending, bulk_ok)
 
+        product_part = _Partition()
+        for product in Product.objects.filter(
+                Q(external_id__gt="")
+                | Q(salon_id__in=[s.pk for s in salons.values()])
+                ).select_related("salon"):
+            state = {
+                "salon": product.salon, "name": product.name,
+                "sku": product.sku, "barcode": product.barcode,
+                "price": product.price, "cost_price": product.cost_price,
+                "active": product.active,
+                "brand_name": product.brand_name,
+                "category_name": product.category_name,
+                "product_type": product.product_type,
+                "payload": product.payload}
+            if product.external_id:
+                product_part.seed(("ext", product.external_id),
+                                  product, state)
+            product_part.seed(
+                (product.salon_id, "name", product.name, product.sku,
+                 product.barcode),
+                product, state)
         products = {}
-        for row in data["products"]:
+        total = len(data["products"])
+        for seen, row in enumerate(data["products"], 1):
+            tick(seen, total, "products")
             defaults = {
                 "name": row["name"],
                 "sku": row.get("sku", ""),
@@ -2941,22 +3296,47 @@ class Command(BaseCommand):
             if "payload" in row:
                 defaults["payload"] = row["payload"]
             salon = _ref(salons, row["salon_id"], "salon")
+            fields = {**defaults, "salon": salon}
             external_id = _norm_id(row.get("external_id")) or ""
             if external_id:
-                obj, _ = Product.objects.update_or_create(
-                    external_id=external_id,
-                    defaults={**defaults, "salon": salon})
+                obj, _created = product_part.apply(
+                    ("ext", external_id),
+                    Product(external_id=external_id, **fields), fields)
             else:
-                obj, _ = Product.objects.update_or_create(
-                    salon=salon, name=row["name"],
-                    sku=defaults["sku"], barcode=defaults["barcode"],
-                    defaults=defaults)
+                obj, _created = product_part.apply(
+                    (salon.pk, "name", row["name"], defaults["sku"],
+                     defaults["barcode"]),
+                    Product(**fields), fields)
+            product_part.alias(
+                (salon.pk, "name", row["name"], defaults["sku"],
+                 defaults["barcode"]), obj)
+            if external_id:
+                product_part.alias(("ext", external_id), obj)
             products[row["id"]] = obj
+        _flush_creates(Product, product_part.pending, bulk_ok)
 
         products_by_ext = _by_external(data["products"], products)
 
+        sale_part = _Partition()
+        for sale in Sale.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            state = {
+                "status": sale.status,
+                "discount_amount": sale.discount_amount,
+                "completed_at": sale.completed_at,
+                "voided_at": sale.voided_at,
+                "void_reason": sale.void_reason}
+            sale_part.seed(
+                ("c", sale.salon_id, sale.client_id, sale.created_at,
+                 sale.completed_at, sale.voided_at), sale, state)
+            sale_part.seed(
+                ("n", sale.salon_id, sale.client_id, sale.status,
+                 sale.completed_at, sale.voided_at), sale, state)
         sales = {}
-        for row in data["sales"]:
+        restores = []
+        total = len(data["sales"])
+        for seen, row in enumerate(data["sales"], 1):
+            tick(seen, total, "sales")
             if (row.get("client_id") is None
                     and not row.get("client_external_id")):
                 client = None
@@ -2988,21 +3368,42 @@ class Command(BaseCommand):
                 "void_reason": row.get("void_reason", ""),
             }
             salon = _ref(salons, row["salon_id"], "salon")
+            client_id = client.pk if client is not None else None
+            key_c = ("c", salon.pk, client_id, lookup_created,
+                     completed_at, voided_at)
+            key_n = ("n", salon.pk, client_id, row["status"],
+                     completed_at, voided_at)
             if lookup_created is not None:
-                obj, _ = Sale.objects.update_or_create(
-                    salon=salon, client=client,
-                    created_at=lookup_created,
-                    completed_at=completed_at, voided_at=voided_at,
-                    defaults=defaults)
+                obj, created = sale_part.apply(
+                    key_c, Sale(salon=salon, client=client, **defaults),
+                    defaults)
+                sale_part.alias(key_n, obj)
             else:
-                obj, _ = Sale.objects.update_or_create(
-                    salon=salon, client=client, status=row["status"],
-                    completed_at=completed_at, voided_at=voided_at,
-                    defaults=defaults)
-            _restore_created_at(obj, created_raw)
+                obj, created = sale_part.apply(
+                    key_n, Sale(salon=salon, client=client, **defaults),
+                    defaults)
+            if created:
+                restores.append((obj, created_raw))
+            else:
+                _restore_created_at(obj, created_raw)
             sales[row["id"]] = obj
+        _flush_creates(Sale, sale_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["sale_items"]:
+        item_part = _Partition()
+        for item in SaleItem.objects.filter(
+                sale_id__in=[s.pk for s in sales.values()]):
+            item_part.seed(
+                (item.sale_id, item.kind, item.service_id,
+                 item.product_id, item.description),
+                item, {
+                    "quantity": item.quantity,
+                    "unit_price": item.unit_price,
+                    "discount_amount": item.discount_amount})
+        total = len(data["sale_items"])
+        for seen, row in enumerate(data["sale_items"], 1):
+            tick(seen, total, "sale_items")
             service = None
             if (row.get("service_id") is not None
                     or row.get("service_external_id")):
@@ -3015,21 +3416,41 @@ class Command(BaseCommand):
                 product = _resolve_appt_ref(
                     products, products_by_ext, row,
                     "product_id", "product_external_id", "product")
-            SaleItem.objects.update_or_create(
-                sale=_ref(sales, row["sale_id"], "sale"),
-                kind=row["kind"], service=service, product=product,
-                description=row.get("description", ""),
-                defaults={
-                    "quantity": row.get("quantity", 1),
-                    "unit_price": Decimal(str(row["unit_price"])),
-                    "discount_amount": (
-                        Decimal(str(row["discount_amount"]))
-                        if row.get("discount_amount") is not None
-                        else Decimal("0.00")),
-                },
-            )
+            sale = _ref(sales, row["sale_id"], "sale")
+            defaults = {
+                "quantity": row.get("quantity", 1),
+                "unit_price": Decimal(str(row["unit_price"])),
+                "discount_amount": (
+                    Decimal(str(row["discount_amount"]))
+                    if row.get("discount_amount") is not None
+                    else Decimal("0.00")),
+            }
+            item_part.apply(
+                (sale.pk, row["kind"],
+                 service.pk if service is not None else None,
+                 product.pk if product is not None else None,
+                 row.get("description", "")),
+                SaleItem(sale=sale, kind=row["kind"], service=service,
+                         product=product,
+                         description=row.get("description", ""),
+                         **defaults),
+                defaults)
+        _flush_creates(SaleItem, item_part.pending, bulk_ok)
 
-        for row in data["sale_payments"]:
+        payment_part = _Partition()
+        for payment in Payment.objects.filter(
+                sale_id__in=[s.pk for s in sales.values()]):
+            state = {"amount": payment.amount, "status": payment.status}
+            payment_part.seed(
+                ("c", payment.sale_id, payment.method,
+                 payment.created_at), payment, state)
+            payment_part.seed(
+                ("n", payment.sale_id, payment.method, payment.amount,
+                 payment.status), payment, state)
+        restores = []
+        total = len(data["sale_payments"])
+        for seen, row in enumerate(data["sale_payments"], 1):
+            tick(seen, total, "sale_payments")
             created_raw = row.get("created_at")
             lookup_created = (
                 _checked_datetime(created_raw,
@@ -3040,18 +3461,42 @@ class Command(BaseCommand):
                 "status": row["status"],
             }
             sale = _ref(sales, row["sale_id"], "sale")
+            key_c = ("c", sale.pk, row["method"], lookup_created)
+            key_n = ("n", sale.pk, row["method"], defaults["amount"],
+                     row["status"])
             if lookup_created is not None:
-                obj, _ = Payment.objects.update_or_create(
-                    sale=sale, method=row["method"],
-                    created_at=lookup_created, defaults=defaults)
+                obj, created = payment_part.apply(
+                    key_c,
+                    Payment(sale=sale, method=row["method"], **defaults),
+                    defaults)
+                payment_part.alias(key_n, obj)
             else:
-                obj, _ = Payment.objects.update_or_create(
-                    sale=sale, method=row["method"],
-                    amount=defaults["amount"], status=row["status"],
-                    defaults={})
-            _restore_created_at(obj, created_raw)
+                obj, created = payment_part.apply(
+                    key_n,
+                    Payment(sale=sale, method=row["method"], **defaults),
+                    {})
+            if created:
+                restores.append((obj, created_raw))
+            else:
+                _restore_created_at(obj, created_raw)
+        _flush_creates(Payment, payment_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["stock_movements"]:
+        movement_part = _Partition()
+        for movement in StockMovement.objects.filter(
+                product_id__in=[p.pk for p in products.values()]):
+            movement_part.seed(
+                ("c", movement.product_id, movement.kind,
+                 movement.quantity_delta, movement.note,
+                 movement.created_at), movement, {})
+            movement_part.seed(
+                ("n", movement.product_id, movement.kind,
+                 movement.quantity_delta, movement.note), movement, {})
+        restores = []
+        total = len(data["stock_movements"])
+        for seen, row in enumerate(data["stock_movements"], 1):
+            tick(seen, total, "stock_movements")
             product = _resolve_appt_ref(
                 products, products_by_ext, row,
                 "product_id", "product_external_id", "product")
@@ -3060,52 +3505,102 @@ class Command(BaseCommand):
                 _checked_datetime(created_raw,
                                   "stock_movements created_at")
                 if created_raw else None)
+            key_c = ("c", product.pk, row["kind"],
+                     row["quantity_delta"], row.get("note", ""),
+                     lookup_created)
+            key_n = ("n", product.pk, row["kind"],
+                     row["quantity_delta"], row.get("note", ""))
             if lookup_created is not None:
-                obj, _ = StockMovement.objects.update_or_create(
-                    product=product, kind=row["kind"],
-                    quantity_delta=row["quantity_delta"],
-                    note=row.get("note", ""),
-                    created_at=lookup_created, defaults={})
+                obj, created = movement_part.apply(
+                    key_c,
+                    StockMovement(product=product, kind=row["kind"],
+                                  quantity_delta=row["quantity_delta"],
+                                  note=row.get("note", "")),
+                    {})
+                movement_part.alias(key_n, obj)
             else:
-                obj, _ = StockMovement.objects.update_or_create(
-                    product=product, kind=row["kind"],
-                    quantity_delta=row["quantity_delta"],
-                    note=row.get("note", ""), defaults={})
-            _restore_created_at(obj, created_raw)
+                obj, created = movement_part.apply(
+                    key_n,
+                    StockMovement(product=product, kind=row["kind"],
+                                  quantity_delta=row["quantity_delta"],
+                                  note=row.get("note", "")),
+                    {})
+            if created:
+                restores.append((obj, created_raw))
+            else:
+                _restore_created_at(obj, created_raw)
+        _flush_creates(StockMovement, movement_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["attendance_records"]:
+        attendance_part = _Partition()
+        for record in AttendanceRecord.objects.filter(
+                staff_member_id__in=[m.pk for m in staff_members.values()]):
+            attendance_part.seed(
+                (record.staff_member_id, record.recorded_at,
+                 record.event_type), record, {"note": record.note})
+        total = len(data["attendance_records"])
+        for seen, row in enumerate(data["attendance_records"], 1):
+            tick(seen, total, "attendance_records")
             staff_member = _resolve_appt_ref(
                 staff_members, staff_by_ext, row,
                 "staff_member_id", "staff_member_external_id",
                 "staff_member")
-            AttendanceRecord.objects.update_or_create(
-                staff_member=staff_member,
-                recorded_at=_checked_datetime(
-                    row["recorded_at"],
-                    "attendance_records recorded_at"),
-                event_type=row["event_type"],
-                defaults={"note": row.get("note", "")},
-            )
+            defaults = {"note": row.get("note", "")}
+            attendance_part.apply(
+                (staff_member.pk,
+                 _checked_datetime(row["recorded_at"],
+                                   "attendance_records recorded_at"),
+                 row["event_type"]),
+                AttendanceRecord(
+                    staff_member=staff_member,
+                    recorded_at=_checked_datetime(
+                        row["recorded_at"],
+                        "attendance_records recorded_at"),
+                    event_type=row["event_type"], **defaults),
+                defaults)
+        _flush_creates(AttendanceRecord, attendance_part.pending, bulk_ok)
 
-        for row in data["price_changes"]:
+        change_part = _Partition()
+        for change in PriceChange.objects.filter(
+                service_price_id__in=[
+                    p.pk for p in prices_by_pair.values()]):
+            change_part.seed(
+                (change.service_price_id, change.changed_at,
+                 change.old_amount, change.new_amount,
+                 change.changed_by, change.note), change, {})
+        restamps = []
+        total = len(data["price_changes"])
+        for seen, row in enumerate(data["price_changes"], 1):
+            tick(seen, total, "price_changes")
             price = _resolve_price_ref(
                 prices, prices_by_pair, levels, services_by_ext, row)
             changed_at = _checked_datetime(
                 row["changed_at"], "price_changes changed_at")
-            # Append-only history: get_or_create on the natural
-            # key — an already-restored change is returned
-            # untouched, never updated and never duplicated.
-            change, created = PriceChange.objects.get_or_create(
-                service_price=price,
-                changed_at=changed_at,
-                old_amount=(
-                    Decimal(str(row["old_amount"]))
-                    if row.get("old_amount") is not None else None),
-                new_amount=Decimal(str(row["new_amount"])),
-                changed_by=row.get("changed_by", ""),
-                note=row.get("note", ""),
-            )
-            if created and change.changed_at != changed_at:
+            # Append-only history: the natural key — an
+            # already-restored change is returned untouched,
+            # never updated and never duplicated.
+            change, created = change_part.apply(
+                (price.pk, changed_at,
+                 Decimal(str(row["old_amount"]))
+                 if row.get("old_amount") is not None else None,
+                 Decimal(str(row["new_amount"])),
+                 row.get("changed_by", ""), row.get("note", "")),
+                PriceChange(
+                    service_price=price,
+                    changed_at=changed_at,
+                    old_amount=(
+                        Decimal(str(row["old_amount"]))
+                        if row.get("old_amount") is not None else None),
+                    new_amount=Decimal(str(row["new_amount"])),
+                    changed_by=row.get("changed_by", ""),
+                    note=row.get("note", "")),
+                {}, update=False)
+            if created:
+                restamps.append((change, changed_at))
+        _flush_creates(PriceChange, change_part.pending, bulk_ok)
+        for change, changed_at in restamps:
+            if change.changed_at != changed_at:
                 # Creation stamped auto_now_add; re-stamp the
                 # exported instant once, at creation only, via a
                 # plain queryset (PriceChangeQuerySet.update is
@@ -3115,103 +3610,172 @@ class Command(BaseCommand):
                         pk=change.pk).update(changed_at=changed_at)
                 change.changed_at = changed_at
 
-        for row in data["refunds"]:
+        refund_part = _Partition()
+        for refund in Refund.objects.filter(
+                sale_id__in=[s.pk for s in sales.values()]):
+            refund_part.seed(
+                (refund.sale_id, refund.amount, refund.reason,
+                 refund.tender, refund.created_at), refund, {})
+        restores = []
+        total = len(data["refunds"])
+        for seen, row in enumerate(data["refunds"], 1):
+            tick(seen, total, "refunds")
             created_at = _checked_datetime(
                 row["created_at"], "refunds created_at")
-            # Append-only: get_or_create on the natural key —
-            # an already-restored refund is returned untouched,
-            # never updated and never duplicated.
-            refund, created = Refund.objects.get_or_create(
-                sale=_ref(sales, row["sale_id"], "sale"),
-                amount=Decimal(str(row["amount"])),
-                reason=row.get("reason", ""),
-                tender=row["tender"],
-                created_at=created_at,
-            )
+            # Append-only: the natural key — an already-restored
+            # refund is returned untouched, never updated and
+            # never duplicated.
+            sale = _ref(sales, row["sale_id"], "sale")
+            refund, created = refund_part.apply(
+                (sale.pk, Decimal(str(row["amount"])),
+                 row.get("reason", ""), row["tender"], created_at),
+                Refund(sale=sale, amount=Decimal(str(row["amount"])),
+                       reason=row.get("reason", ""),
+                       tender=row["tender"], created_at=created_at),
+                {}, update=False)
             if created:
                 # Creation stamped auto_now_add; re-stamp the
                 # exported instant once, at creation only.
-                _restore_created_at(refund, row.get("created_at"))
+                restores.append((refund, row.get("created_at")))
+        _flush_creates(Refund, refund_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["breaks"]:
+        break_part = _Partition()
+        for brk in Break.objects.filter(
+                staff_member_id__in=[m.pk for m in staff_members.values()]):
+            break_part.seed(
+                (brk.staff_member_id, brk.start, brk.end), brk, {})
+        total = len(data["breaks"])
+        for seen, row in enumerate(data["breaks"], 1):
+            tick(seen, total, "breaks")
             staff_member = _resolve_appt_ref(
                 staff_members, staff_by_ext, row,
                 "staff_member_id", "staff_member_external_id",
                 "staff_member")
-            Break.objects.get_or_create(
-                staff_member=staff_member,
-                start=_checked_datetime(row["start"], "breaks start"),
-                end=_checked_datetime(row["end"], "breaks end"),
-                defaults={"paid": row["paid"]},
-            )
-        for row in data["cashups"]:
+            break_part.apply(
+                (staff_member.pk,
+                 _checked_datetime(row["start"], "breaks start"),
+                 _checked_datetime(row["end"], "breaks end")),
+                Break(staff_member=staff_member,
+                      start=_checked_datetime(row["start"],
+                                              "breaks start"),
+                      end=_checked_datetime(row["end"], "breaks end"),
+                      paid=row["paid"]),
+                {}, update=False)
+        _flush_creates(Break, break_part.pending, bulk_ok)
+
+        cashup_part = _Partition()
+        for cashup in Cashup.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            cashup_part.seed(
+                (cashup.salon_id, cashup.period_start,
+                 cashup.period_end, cashup.created_at), cashup, {})
+        restores = []
+        total = len(data["cashups"])
+        for seen, row in enumerate(data["cashups"], 1):
+            tick(seen, total, "cashups")
             period_start = _checked_datetime(
                 row["period_start"], "cashups period_start")
             period_end = _checked_datetime(
                 row["period_end"], "cashups period_end")
             created_at = _checked_datetime(
                 row["created_at"], "cashups created_at")
-            # Snapshot: get_or_create on the natural key — an
-            # already-restored cashup is returned untouched,
-            # never updated and never duplicated.
-            cashup, created = Cashup.objects.get_or_create(
-                salon=_ref(salons, row["salon_id"], "salon"),
-                period_start=period_start,
-                period_end=period_end,
-                created_at=created_at,
-                defaults={
-                    "tender_totals": row.get("tender_totals", {}),
-                    "total": Decimal(str(row["total"])),
-                    "note": row.get("note", ""),
-                },
-            )
+            # Snapshot: the natural key — an already-restored
+            # cashup is returned untouched, never updated and
+            # never duplicated.
+            salon = _ref(salons, row["salon_id"], "salon")
+            cashup, created = cashup_part.apply(
+                (salon.pk, period_start, period_end, created_at),
+                Cashup(salon=salon, period_start=period_start,
+                       period_end=period_end, created_at=created_at,
+                       tender_totals=row.get("tender_totals", {}),
+                       total=Decimal(str(row["total"])),
+                       note=row.get("note", "")),
+                {}, update=False)
             if created:
-                _restore_created_at(cashup, row.get("created_at"))
+                restores.append((cashup, row.get("created_at")))
+        _flush_creates(Cashup, cashup_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["receipts"]:
+        receipt_part = _Partition()
+        for receipt in Receipt.objects.filter(
+                sale_id__in=[s.pk for s in sales.values()]):
+            receipt_part.seed((receipt.sale_id,), receipt, {})
+        restores = []
+        total = len(data["receipts"])
+        for seen, row in enumerate(data["receipts"], 1):
+            tick(seen, total, "receipts")
             sent_at = (
                 _checked_datetime(row["sent_at"], "receipts sent_at")
                 if row.get("sent_at") is not None else None)
-            # Immutable snapshot, OneToOne on sale: get_or_create
-            # on the sale alone — an already-restored receipt is
-            # returned untouched, never updated/duplicated.
-            receipt, created = Receipt.objects.get_or_create(
-                sale=_ref(sales, row["sale_id"], "sale"),
-                defaults={
-                    "salon_name": row.get("salon_name", ""),
-                    "lines": row.get("lines", []),
-                    "total": Decimal(str(row["total"])),
-                    "tender": row.get("tender", []),
-                    "recipient_email": row.get("recipient_email", ""),
-                    "sent_at": sent_at,
-                },
-            )
+            # Immutable snapshot, OneToOne on sale: the sale
+            # alone — an already-restored receipt is returned
+            # untouched, never updated/duplicated.
+            sale = _ref(sales, row["sale_id"], "sale")
+            receipt, created = receipt_part.apply(
+                (sale.pk,),
+                Receipt(sale=sale,
+                        salon_name=row.get("salon_name", ""),
+                        lines=row.get("lines", []),
+                        total=Decimal(str(row["total"])),
+                        tender=row.get("tender", []),
+                        recipient_email=row.get("recipient_email", ""),
+                        sent_at=sent_at),
+                {}, update=False)
             if created:
-                _restore_issued_at(receipt, row.get("issued_at"))
+                restores.append((receipt, row.get("issued_at")))
+        _flush_creates(Receipt, receipt_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_issued_at(obj, raw)
 
-        for row in data["reminder_sends"]:
+        send_part = _Partition()
+        for send in ReminderSend.objects.filter(
+                appointment_id__in=[a.pk for a in appointments.values()]):
+            send_part.seed(
+                (send.appointment_id, send.client_id, send.channel,
+                 send.sent_at), send, {})
+        restores = []
+        total = len(data["reminder_sends"])
+        for seen, row in enumerate(data["reminder_sends"], 1):
+            tick(seen, total, "reminder_sends")
             sent_at = _checked_datetime(
                 row["sent_at"], "reminder_sends sent_at")
-            # Send log: get_or_create on the natural key — a send
-            # already restored is returned untouched, never
-            # updated and never duplicated.
-            send, created = ReminderSend.objects.get_or_create(
-                appointment=_ref(
-                    appointments, row["appointment_id"], "appointment"),
-                client=_ref(clients, row["client_id"], "client"),
-                channel=row["channel"],
-                sent_at=sent_at,
-                defaults={
-                    "status": row.get(
-                        "status", ReminderSend.Status.SENT),
-                    "detail": row.get("detail", ""),
-                },
-            )
+            # Send log: the natural key — a send already restored
+            # is returned untouched, never updated and never
+            # duplicated.
+            appointment = _ref(
+                appointments, row["appointment_id"], "appointment")
+            client = _ref(clients, row["client_id"], "client")
+            send, created = send_part.apply(
+                (appointment.pk, client.pk, row["channel"], sent_at),
+                ReminderSend(
+                    appointment=appointment, client=client,
+                    channel=row["channel"], sent_at=sent_at,
+                    status=row.get("status", ReminderSend.Status.SENT),
+                    detail=row.get("detail", "")),
+                {}, update=False)
             if created:
-                _restore_sent_at(send, row.get("sent_at"))
+                restores.append((send, row.get("sent_at")))
+        _flush_creates(ReminderSend, send_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_sent_at(obj, raw)
 
+        campaign_part = _Partition()
+        for campaign in Campaign.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            campaign_part.seed(
+                (campaign.salon_id, campaign.name, campaign.channel,
+                 campaign.created_at), campaign, {
+                    "subject": campaign.subject, "body": campaign.body,
+                    "status": campaign.status,
+                    "sent_at": campaign.sent_at})
         campaigns = {}
-        for row in data["campaigns"]:
+        restores = []
+        total = len(data["campaigns"])
+        for seen, row in enumerate(data["campaigns"], 1):
+            tick(seen, total, "campaigns")
             created_at = _checked_datetime(
                 row["created_at"], "campaigns created_at")
             # Phase 1 already enforced sent_at agrees with
@@ -3220,50 +3784,75 @@ class Command(BaseCommand):
             sent_at = (
                 _checked_datetime(row["sent_at"], "campaigns sent_at")
                 if row.get("sent_at") is not None else None)
-            # Mutable record: update_or_create on the natural
-            # key — an already-restored campaign is updated in
-            # place, never duplicated (sales pattern: created_at
-            # parsed for the lookup, then re-stamped below).
-            campaign, _ = Campaign.objects.update_or_create(
-                salon=_ref(salons, row["salon_id"], "salon"),
-                name=row["name"],
-                channel=row["channel"],
-                created_at=created_at,
-                defaults={
-                    "subject": row.get("subject", ""),
-                    "body": row.get("body", ""),
-                    "status": row.get(
-                        "status", Campaign.Status.DRAFT),
-                    "sent_at": sent_at,
-                },
-            )
-            _restore_created_at(campaign, row.get("created_at"))
+            # Mutable record: the natural key — an
+            # already-restored campaign is updated in place,
+            # never duplicated (sales pattern: created_at parsed
+            # for the lookup, then re-stamped below).
+            salon = _ref(salons, row["salon_id"], "salon")
+            defaults = {
+                "subject": row.get("subject", ""),
+                "body": row.get("body", ""),
+                "status": row.get(
+                    "status", Campaign.Status.DRAFT),
+                "sent_at": sent_at,
+            }
+            campaign, created = campaign_part.apply(
+                (salon.pk, row["name"], row["channel"], created_at),
+                Campaign(salon=salon, name=row["name"],
+                         channel=row["channel"], **defaults),
+                defaults)
+            if created:
+                restores.append((campaign, row.get("created_at")))
+            else:
+                _restore_created_at(campaign, row.get("created_at"))
             campaigns[row["id"]] = campaign
+        _flush_creates(Campaign, campaign_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
-        for row in data["campaign_sends"]:
+        csend_part = _Partition()
+        for send in CampaignSend.objects.filter(
+                campaign_id__in=[c.pk for c in campaigns.values()]):
+            csend_part.seed((send.campaign_id, send.client_id), send, {})
+        restores = []
+        total = len(data["campaign_sends"])
+        for seen, row in enumerate(data["campaign_sends"], 1):
+            tick(seen, total, "campaign_sends")
             sent_at = _checked_datetime(
                 row["sent_at"], "campaign_sends sent_at")
-            # Send log: get_or_create on the natural key — the
-            # model's (campaign, client) unique constraint. A
-            # send already restored is returned untouched,
-            # never updated and never duplicated.
-            send, created = CampaignSend.objects.get_or_create(
-                campaign=_ref(campaigns, row["campaign_id"], "campaign"),
-                client=_ref(clients, row["client_id"], "client"),
-                defaults={
-                    "channel": row["channel"],
-                    "status": row.get(
-                        "status", CampaignSend.Status.SENT),
-                    "sent_at": sent_at,
-                    "detail": row.get("detail", ""),
-                },
-            )
+            # Send log: the natural key — the model's (campaign,
+            # client) unique constraint. A send already restored
+            # is returned untouched, never updated and never
+            # duplicated.
+            campaign = _ref(campaigns, row["campaign_id"], "campaign")
+            client = _ref(clients, row["client_id"], "client")
+            send, created = csend_part.apply(
+                (campaign.pk, client.pk),
+                CampaignSend(
+                    campaign=campaign, client=client,
+                    channel=row["channel"],
+                    status=row.get("status", CampaignSend.Status.SENT),
+                    sent_at=sent_at, detail=row.get("detail", "")),
+                {}, update=False)
             if created:
-                _restore_sent_at(send, row.get("sent_at"))
+                restores.append((send, row.get("sent_at")))
+        _flush_creates(CampaignSend, csend_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_sent_at(obj, raw)
 
         appointments_by_ext = _by_external(data["appointments"],
                                            appointments)
-        for row in data["staff_notifications"]:
+        notification_part = _Partition()
+        for note in StaffNotification.objects.filter(
+                staff_member_id__in=[
+                    m.pk for m in staff_members.values()]):
+            notification_part.seed(
+                (note.staff_member_id, note.appointment_id, note.kind,
+                 note.created_at), note, {"seen_at": note.seen_at})
+        restores = []
+        total = len(data["staff_notifications"])
+        for seen, row in enumerate(data["staff_notifications"], 1):
+            tick(seen, total, "staff_notifications")
             staff_member = _resolve_appt_ref(
                 staff_members, staff_by_ext, row,
                 "staff_member_id", "staff_member_external_id",
@@ -3278,16 +3867,26 @@ class Command(BaseCommand):
                 _checked_datetime(
                     row["seen_at"], "staff_notifications seen_at")
                 if row.get("seen_at") is not None else None)
-            # Mutable inbox state: update_or_create on the
-            # natural key — a ping already restored is updated
-            # in place (seen_at follows the export), never
-            # duplicated (sales pattern for created_at below).
-            note, _ = StaffNotification.objects.update_or_create(
-                staff_member=staff_member, appointment=appointment,
-                kind=row["kind"], created_at=created_at,
-                defaults={"seen_at": seen_at},
-            )
-            _restore_created_at(note, row.get("created_at"))
+            # Mutable inbox state: the natural key — a ping
+            # already restored is updated in place (seen_at
+            # follows the export), never duplicated (sales
+            # pattern for created_at below).
+            defaults = {"seen_at": seen_at}
+            note, created = notification_part.apply(
+                (staff_member.pk, appointment.pk, row["kind"],
+                 created_at),
+                StaffNotification(staff_member=staff_member,
+                                  appointment=appointment,
+                                  kind=row["kind"], **defaults),
+                defaults)
+            if created:
+                restores.append((note, row.get("created_at")))
+            else:
+                _restore_created_at(note, row.get("created_at"))
+        _flush_creates(
+            StaffNotification, notification_part.pending, bulk_ok)
+        for obj, raw in restores:
+            _restore_created_at(obj, raw)
 
         self.stdout.write("IMPORT_SUMMARY " + json.dumps(
             {section: len(data[section]) for section in SECTIONS},
