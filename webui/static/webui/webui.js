@@ -1,13 +1,9 @@
 /* OpenSalon webui behaviour: the day book's detail rail, tabs,
-   team-chip column jumps, filter auto-submit — and the hot range.
+   team-chip column jumps, filter auto-submit and day navigation.
 
-   The hot range: the server remains the only renderer. On load
-   the client caches the rendered day-book fragment for the shown
-   date, then prefetches the rest of the week strip plus the
-   neighbouring days. Switching days swaps a cached fragment in —
-   no server round-trip stands between a tap and the paint — and
-   falls back to a normal navigation whenever a fragment is not
-   in hand. Every swap rebinds the book (rail, blocks, chips). */
+   The server renders one date at a time. The client fetches a
+   fragment when the desk selects a date and caches it for repeat
+   navigation. Every swap rebinds the book (rail, blocks, chips). */
 (function () {
   "use strict";
 
@@ -52,12 +48,6 @@
         '<span class="stack-dur">' + esc(item.duration_label) + "</span>" +
         '<span class="stack-price">' + priceBtn(item.id, item.price, item.price_label, item.price_overridden) + "</span></div>";
     }).join("");
-    var history = d.history.length ? d.history.map(function (h) {
-      return '<div class="hrow"><span class="hrow-date">' + esc(h.date_label) + " · " +
-        esc(h.time_label) + '</span><span class="hrow-svc">' + esc(h.service) +
-        '</span><span class="hrow-meta">' + esc(h.stylist) + " · " + esc(h.status_label) +
-        "</span></div>";
-    }).join("") : '<p class="rail-empty">No other appointments on file.</p>';
     var apptNotes = (d.appt_notes.length ? d.appt_notes.map(function (n) {
       return noteBox(n, "appt", d.id);
     }).join("") : '<p class="rail-empty">No appointment notes.</p>') +
@@ -104,7 +94,8 @@
       '<div class="drow"><span class="drow-k">Email reminders</span><span class="drow-v">' + (d.client_email_opt ? "Opted in" : "Not opted in") + "</span></div>" +
       '<div class="drow"><span class="drow-k">On file</span><span class="drow-v">' + esc(d.client_visits) +
       " appointment" + (d.client_visits === 1 ? "" : "s") + "</span></div></div>" +
-      '<div class="rpanel hidden" data-panel="history">' + history + "</div>" +
+      '<div class="rpanel hidden" data-panel="history" data-history-url="' +
+      esc(d.history_url) + '" aria-live="polite"></div>' +
       '<div class="rpanel hidden" data-panel="notes">' +
       '<div class="notes-k">This appointment</div>' + apptNotes +
       '<div class="notes-k">Client record</div>' + clientNotes + "</div>" +
@@ -511,14 +502,34 @@
       : null;
     var tab = active ? active.dataset.tab : null;
     renderRail(d);
-    if (tab && tab !== "appointment" && railBody) {
-      railBody.querySelectorAll(".rtab").forEach(function (t) {
-        t.classList.toggle("active", t.dataset.tab === tab);
+    if (tab && tab !== "appointment" && railBody) showRailTab(tab);
+  }
+
+  function showRailTab(tab) {
+    railBody.querySelectorAll(".rtab").forEach(function (button) {
+      button.classList.toggle("active", button.dataset.tab === tab);
+    });
+    railBody.querySelectorAll(".rpanel").forEach(function (panel) {
+      panel.classList.toggle("hidden", panel.dataset.panel !== tab);
+    });
+    if (tab !== "history") return;
+    var panel = railBody.querySelector('[data-panel="history"]');
+    if (!panel || !panel.dataset.historyUrl || panel.dataset.historyState) return;
+    panel.dataset.historyState = "loading";
+    panel.textContent = "Loading appointment history…";
+    fetch(panel.dataset.historyUrl)
+      .then(function (response) {
+        if (!response.ok) throw new Error("History request failed");
+        return response.text();
+      })
+      .then(function (html) {
+        panel.innerHTML = html;
+        panel.dataset.historyState = "loaded";
+      })
+      .catch(function () {
+        panel.textContent = "Appointment history couldn’t load. Select History to retry.";
+        delete panel.dataset.historyState;
       });
-      railBody.querySelectorAll(".rpanel").forEach(function (p) {
-        p.classList.toggle("hidden", p.dataset.panel !== tab);
-      });
-    }
   }
 
   function currentPayload() {
@@ -1077,12 +1088,7 @@
         }
         var tab = event.target.closest(".rtab");
         if (tab) {
-          railBody.querySelectorAll(".rtab").forEach(function (t) {
-            t.classList.toggle("active", t === tab);
-          });
-          railBody.querySelectorAll(".rpanel").forEach(function (p) {
-            p.classList.toggle("hidden", p.dataset.panel !== tab.dataset.tab);
-          });
+          showRailTab(tab.dataset.tab);
           return;
         }
         if (event.target.closest("#railClose") && railEl) {
@@ -1122,20 +1128,6 @@
   var currentDate = null;
   var fragmentBase = null;
 
-  function pad(n) { return (n < 10 ? "0" : "") + n; }
-  function toISO(d) {
-    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-  }
-  function addDays(iso, n) {
-    var p = iso.split("-");
-    var d = new Date(+p[0], +p[1] - 1, +p[2]);
-    d.setDate(d.getDate() + n);
-    return toISO(d);
-  }
-  var scheduleIdle = window.requestIdleCallback
-    ? function (fn) { window.requestIdleCallback(fn, { timeout: 1200 }); }
-    : function (fn) { window.setTimeout(fn, 350); };
-
   function fetchFragment(iso) {
     return fetch(fragmentBase + "?date=" + iso, {
       headers: { "X-Requested-With": "XMLHttpRequest" },
@@ -1145,21 +1137,6 @@
     }).then(function (html) {
       hotCache[iso] = html;
       return html;
-    });
-  }
-
-  function prefetchAround(iso) {
-    var dates = [addDays(iso, -1), addDays(iso, 1)];
-    document.querySelectorAll(".wpill").forEach(function (a) {
-      var m = /date=(\d{4}-\d{2}-\d{2})/.exec(a.getAttribute("href") || "");
-      if (m) dates.push(m[1]);
-    });
-    dates.forEach(function (d) {
-      if (!hotCache[d]) {
-        scheduleIdle(function () {
-          if (!hotCache[d]) fetchFragment(d).catch(function () {});
-        });
-      }
     });
   }
 
@@ -1193,7 +1170,6 @@
         sub.textContent.trim() + " · OpenSalon";
     }
     if (push) history.pushState({ date: iso }, "", "?date=" + iso);
-    prefetchAround(iso);
   }
 
   function goTo(iso, push) {
@@ -1224,7 +1200,6 @@
       if (iso && iso !== currentDate) goTo(iso, false);
     });
 
-    prefetchAround(currentDate);
   }
 
   /* ---- the live model + store-first repaint ----
@@ -2477,20 +2452,20 @@
     if (pollBusy || document.hidden) return;
     if (document.querySelector(".appt-block.dragging")) return;
     pollBusy = true;
+    var requestedDate = currentDate;
     /* A switched day needs a fresh anchor even when the week's
        version stands — the anchor extras describe one day only. */
-    var staleAnchor = model.anchorDate !== currentDate;
-    var url = "/daybook/pack/?date=" + encodeURIComponent(currentDate || "") +
+    var staleAnchor = model.anchorDate !== requestedDate;
+    var url = "/daybook/pack/?date=" + encodeURIComponent(requestedDate || "") +
       (packVersion && !staleAnchor
         ? "&stamp=" + encodeURIComponent(packVersion)
         : "");
     fetch(url)
       .then(function (r) { return r.json(); })
       .then(function (data) {
-        if (!data.version) return;
+        if (requestedDate !== currentDate || !data.version) return;
         var initial = packVersion === null;
         var moved = data.changed && data.version !== packVersion;
-        packVersion = data.version;
         if (!data.days) return;
         /* Our own writes still in flight (the legacy shadow
            queue, or the embedded store's undrained outbox):
@@ -2503,14 +2478,18 @@
         var storePending = window.OpenSalonShadow && window.OpenSalonShadow.ready &&
           window.OpenSalonShadow.pending();
         if (Object.keys(shadowPending).length || shadowTimer || storePending) return;
-        buildModel(data, currentDate);
+        packVersion = data.version;
+        buildModel(data, requestedDate);
         if (!initial && !moved && !staleAnchor) return;
         if (!syncFromModel() && !initial) {
           refreshDay(railEl ? railEl.getAttribute("data-current") : null);
         }
       })
       .catch(function () {})
-      .finally(function () { pollBusy = false; });
+      .finally(function () {
+        pollBusy = false;
+        if (requestedDate !== currentDate) pollPack();
+      });
   }
   if (layoutEl) {
     pollPack();

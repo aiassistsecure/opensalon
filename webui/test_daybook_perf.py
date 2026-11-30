@@ -19,6 +19,7 @@ import re
 from decimal import Decimal
 
 from django.db import connection
+from django.db.models import QuerySet
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -136,20 +137,9 @@ class DaybookPerfTests(TestCase):
                 for i in range(24)
             ]
         )
-        # Fixture writes use bulk_create's documented
-        # ignore_conflicts bypass of the StrictConstraints
-        # guard: the guard validates every row against the
-        # database (the app-layer catalog doing its job), which
-        # is minutes of validation for a history-shaped fixture
-        # whose rows are valid by construction. What is under
-        # test here is the day book's READ shape, not the write
-        # guard. No fixture row can conflict: the only unique
-        # constraint in play is conditional on a non-blank
-        # external id, and every fixture row leaves it blank.
         ClientNote.objects.bulk_create(
             [ClientNote(client=cls.clients[i % 24], body=f"Note {i}")
              for i in range(300)],
-            ignore_conflicts=True,
         )
         cls._history()
 
@@ -191,16 +181,16 @@ class DaybookPerfTests(TestCase):
                     start=at(day, hour), end=at(day, hour + 1),
                     status=Appointment.Status.COMPLETED,
                 ))
-        Appointment.objects.bulk_create(
-            appts, batch_size=1000, ignore_conflicts=True
-        )
+        # Fixture rows are valid by construction. Use a plain QuerySet
+        # to skip per-row constraint checks during large fixture loads.
+        QuerySet(model=Appointment).bulk_create(appts, batch_size=1000)
 
         total_sales = 3600 + extra_sales
         per_chunk = 100
         sale_ids = []
         for chunk_start in range(0, total_sales, per_chunk):
             size = min(per_chunk, total_sales - chunk_start)
-            Sale.objects.bulk_create(
+            sales = QuerySet(model=Sale).bulk_create(
                 [
                     Sale(
                         salon=cls.salon, client=rng.choice(cls.clients[:20]),
@@ -211,14 +201,8 @@ class DaybookPerfTests(TestCase):
                     )
                     for _ in range(size)
                 ],
-                ignore_conflicts=True,
             )
-            # The bypass returns no ids on this backend; the
-            # chunk just written is the newest `size` ids (the
-            # fixture is the only writer).
-            chunk_ids = list(
-                Sale.objects.order_by("-id").values_list("id", flat=True)[:size]
-            )[::-1]
+            chunk_ids = [sale.pk for sale in sales]
             month_day = start + datetime.timedelta(
                 days=int(ndays * chunk_start / max(total_sales, 1))
             )
@@ -236,9 +220,7 @@ class DaybookPerfTests(TestCase):
                 sale_id=sale_id, kind=SaleItem.Kind.PRODUCT, service=None,
                 description="Shampoo", unit_price=Decimal("28.00"),
             ))
-        SaleItem.objects.bulk_create(
-            items, batch_size=1000, ignore_conflicts=True
-        )
+        QuerySet(model=SaleItem).bulk_create(items, batch_size=1000)
 
     def _target_sale(self, client, status, day=TARGET, kind="service",
                      service="svc", description="Women's Haircut",
@@ -346,10 +328,17 @@ class DaybookPerfTests(TestCase):
         self.assertEqual(first["days"], second["days"])
         self.assertEqual(len(first_queries), len(second_queries))
         self.assertEqual(first_rows.total, second_rows.total)
-        self.assertLessEqual(
-            len(second_queries), 45,
-            f"pack ran {len(second_queries)} queries for one day",
-        )
+        appointment_queries = [
+            query["sql"] for query in second_queries
+            if 'FROM "bookings_appointment"' in query["sql"]
+        ]
+        # The initial pack versions the rows it already fetched, plus
+        # one grouped first-visit query for the visible guests.
+        self.assertEqual(len(appointment_queries), 2)
+        self.assertFalse(any(" JOIN " in query for query in appointment_queries))
+        for table in ("clients_clientnote", "bookings_appointmentnote",
+                      "checkout_deposit", "bookings_waitlistentry"):
+            self.assertFalse(any(f'FROM "{table}"' in q["sql"] for q in second_queries))
         # The day's sales are a handful; the sales and items
         # tables must contribute only the day's own rows.
         self.assertLessEqual(second_rows.rows.get("checkout_sale", 0), 12)
@@ -369,13 +358,15 @@ class DaybookPerfTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(first_queries), len(second_queries))
         self.assertEqual(first_rows.total, second_rows.total)
-        # The appointments table is the history-shaped one: the
-        # day page may touch the day's rows, the day's clients'
-        # aggregates (one row each) and six history rows per
-        # client — never the clients' whole pasts. Twelve
-        # clients x ~270 past visits would be thousands.
+        appointment_queries = [
+            query["sql"] for query in second_queries
+            if 'FROM "bookings_appointment"' in query["sql"]
+        ]
+        # The day's appointments and one grouped first-visit query.
+        # History is read when the desk opens the selected guest's tab.
+        self.assertEqual(len(appointment_queries), 2)
         self.assertLessEqual(
-            second_rows.rows.get("bookings_appointment", 0), 250,
+            second_rows.rows.get("bookings_appointment", 0), 26,
             f"fragment fetched {second_rows.rows.get('bookings_appointment', 0)} "
             "appointment rows for one day",
         )

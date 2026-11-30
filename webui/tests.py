@@ -266,7 +266,7 @@ class DayBookTests(WebuiTestBase):
         # carries only its verbatim snapshot name (service is NULL).
         # The block, the rail service stack and the client history
         # must all render it under that recorded name — never crash.
-        Appointment.objects.create(
+        current = Appointment.objects.create(
             client=self.person,
             staff_member=self.member,
             service=None,
@@ -279,7 +279,7 @@ class DayBookTests(WebuiTestBase):
             client=self.person,
             staff_member=self.member,
             service=None,
-            service_name="Color - With Ladies Haircut",
+            service_name="Earlier color service",
             start=timezone.make_aware(datetime.datetime(2026, 10, 26, 12, 30)),
             end=timezone.make_aware(datetime.datetime(2026, 10, 26, 14, 0)),
             status="completed",
@@ -287,6 +287,12 @@ class DayBookTests(WebuiTestBase):
         response = self.client.get(reverse("webui:daybook"), {"date": "2026-11-02"})
         self.assertContains(response, "Color - With Ladies Haircut")
         self.assertContains(response, "Jaime Orta")
+        history_url = reverse("webui:daybook_history", args=[current.pk])
+        self.assertContains(response, history_url)
+        self.assertNotContains(response, "Earlier color service")
+        history = self.client.get(history_url)
+        self.assertContains(history, "Color - With Ladies Haircut")
+        self.assertContains(history, "Earlier color service")
 
     def test_theme_is_dark(self):
         response = self.client.get(reverse("webui:daybook"))

@@ -165,6 +165,7 @@ def _sale_states(salon, day_start, day_end, client_ids):
             created_at__lt=day_end,
         )
         .exclude(status=Sale.Status.VOIDED)
+        .order_by()
         .values("id", "client_id", "status")
     )
     if not sales:
@@ -172,7 +173,7 @@ def _sale_states(salon, day_start, day_end, client_ids):
     sale_by_id = {row["id"]: row for row in sales}
     items = SaleItem.objects.filter(
         sale_id__in=sale_by_id, kind=SaleItem.Kind.SERVICE
-    ).values("sale_id", "service_id", "description")
+    ).order_by().values("sale_id", "service_id", "description")
     for item in items:
         sale = sale_by_id[item["sale_id"]]
         state = (
@@ -239,19 +240,32 @@ def sale_state_for(salon, appt):
     return _state_for(states, appt)
 
 
-def blocks_for_day(salon, day, appointments=None):
+def day_appointments(members, day_start, day_end):
+    """Read the requested day's rows before loading related records."""
+    return Appointment.objects.filter(
+        staff_member__in=members,
+        start__lt=day_end,
+        end__gt=day_start,
+    ).exclude(status=Appointment.Status.CANCELLED)
+
+
+def load_day_appointments(queryset):
+    # Keep the date filter on the appointment collection so NEDB can use
+    # its indexes. Load foreign keys only for the rows that matched.
+    return list(queryset.order_by("start").prefetch_related(
+        "client", "staff_member__staff_level", "service__category"
+    ))
+
+
+def blocks_for_day(salon, day, appointments=None, *, members=None):
     """Per-staff columns of appointment blocks for ``salon`` on ``day``.
 
     Args:
         salon: ``saloncore.Salon`` instance.
         day: a ``datetime.date`` (a datetime is reduced to its date
             in the salon timezone, as in ``available_slots``).
-        appointments: optionally, the day's already-fetched
-            appointment rows (same filter and joins this function
-            would run). Callers that already hold the rows pass
-            them in: on a scan-priced store every avoided pass
-            over the appointments table is real time returned to
-            the desk.
+        appointments: optionally, the day's already-fetched appointment rows.
+        members: optionally, the already-fetched active salon staff.
 
     Returns:
         list of ``StaffDayColumn`` for every active staff member of
@@ -261,16 +275,13 @@ def blocks_for_day(salon, day, appointments=None):
         the day, ordered by start.
     """
     _, day_start, day_end = _day_bounds(salon, day)
-    staff = list(StaffMember.objects.filter(salon=salon, active=True))
+    staff = (
+        list(StaffMember.objects.filter(salon=salon, active=True))
+        if members is None else members
+    )
     if appointments is None:
-        appointments = (
-            Appointment.objects.filter(
-                staff_member__in=staff,
-                start__lt=day_end, end__gt=day_start,
-            )
-            .exclude(status=Appointment.Status.CANCELLED)
-            .select_related("client", "staff_member", "service", "service__category")
-            .order_by("start")
+        appointments = load_day_appointments(
+            day_appointments(staff, day_start, day_end)
         )
     appointments = list(appointments)
     sale_states = _sale_states(
