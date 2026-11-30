@@ -5,6 +5,8 @@
       <button type="submit" class="btn-grad" {% if not turn_board.waiting %}disabled{% endif %}>Call next{% if turn_board.next_up_name %} · {{ turn_board.next_up_name }}{% endif %}</button>
     </form>
   </div>
+  {% url 'webui:turn_join' as join_url %}
+  <div class="turnboard-join">Guest join link for the door QR: <a href="{{ join_url }}">{{ join_url }}</a></div>
 
   <div class="turnboard-cols">
     <div class="turnboard-queue">

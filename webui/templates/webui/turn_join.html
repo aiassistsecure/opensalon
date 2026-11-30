@@ -1,0 +1,57 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Join the queue — {{ salon.name }}</title>
+<link rel="stylesheet" href="{% static 'webui/webui.css' %}?v={{ asset_v }}">
+</head>
+<body class="book-body">
+<main class="book-wrap">
+  <header class="book-head">
+    <div class="book-brand">{{ salon.name }}</div>
+    <div class="book-sub">Walk-in queue</div>
+  </header>
+  <section class="book-card">
+    {% if not salon %}
+    <h2 class="book-h">We're not taking walk-ins right now</h2>
+    <p class="book-note">Please come to the desk and we'll help you.</p>
+    {% else %}
+    <h2 class="book-h">Join the walk-in queue</h2>
+    <p class="book-note">Add your name and we'll call you when it's your turn.</p>
+    {% if error %}<p class="book-note" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="{% url 'webui:turn_join' %}">
+      {% csrf_token %}
+      <p>
+        <label for="join-name">Your name</label><br>
+        <input id="join-name" name="guest_name" type="text" required maxlength="200" value="{{ guest_name|default:'' }}" autocomplete="name">
+      </p>
+      <p>
+        <label for="join-phone">Mobile number <span>(optional)</span></label><br>
+        <input id="join-phone" name="phone" type="tel" maxlength="40" value="{{ phone|default:'' }}" autocomplete="tel">
+      </p>
+      <p>
+        <label for="join-service">Service</label><br>
+        <select id="join-service" name="service" required>
+          <option value="">Choose a service…</option>
+          {% for service in services %}
+          <option value="{{ service.pk }}" {% if service_id == service.pk|stringformat:'s' %}selected{% endif %}>{{ service.name }}</option>
+          {% endfor %}
+        </select>
+      </p>
+      <p>
+        <label for="join-staff">Stylist <span>(optional — ask for someone)</span></label><br>
+        <select id="join-staff" name="requested_staff">
+          <option value="">First available</option>
+          {% for member in staff %}
+          <option value="{{ member.pk }}" {% if staff_id == member.pk|stringformat:'s' %}selected{% endif %}>{{ member.display_name }}</option>
+          {% endfor %}
+        </select>
+      </p>
+      <p><button type="submit" class="btn-grad">Join the queue</button></p>
+    </form>
+    {% endif %}
+  </section>
+</main>
+</body>
+</html>
