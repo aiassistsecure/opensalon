@@ -1558,6 +1558,51 @@ body.side-collapsed .store-chip-text { display: none; }
   display: flex; flex-direction: column; gap: 2px;
 }
 .account-card a { color: #cdbd8a; text-decoration: none; }
+
+/* Stylist sign-in modal: premium glass over the page you are on.
+   The shell is dark glass (--panel, hairline --ln3, backdrop
+   blur); the sign-in card speaks that language instead of the
+   day book's warm paper, and deepens the .book-modal backdrop
+   behind it. PIN pad and input inherit the clock popover's
+   shapes, restyled for glass. */
+#signInModal {
+  background: rgba(4, 6, 16, .62);
+  -webkit-backdrop-filter: blur(10px) saturate(1.2);
+  backdrop-filter: blur(10px) saturate(1.2);
+}
+.glass-card {
+  width: min(380px, 100%);
+  background: linear-gradient(160deg, rgba(26, 37, 72, .78), rgba(11, 17, 38, .86));
+  -webkit-backdrop-filter: blur(18px) saturate(1.35);
+  backdrop-filter: blur(18px) saturate(1.35);
+  border: 1px solid var(--ln3); border-radius: 20px;
+  color: var(--tx);
+  box-shadow: 0 30px 80px rgba(0, 0, 10, .62),
+    inset 0 1px 0 rgba(165, 195, 255, .22);
+}
+.glass-card .book-card-head h2 { color: var(--tx); }
+.glass-card .rail-close { color: var(--tx2); }
+.si-sub { color: var(--tx2); font-size: 13.5px; margin: 0 0 14px; }
+.si-label { color: var(--tx2); }
+.si-pin-input {
+  background: rgba(4, 7, 18, .55); border-color: var(--ln3); color: var(--tx);
+}
+.si-pin-input:focus {
+  outline: none; border-color: var(--sky);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, .22);
+}
+.si-pad button {
+  background: rgba(120, 160, 255, .07); border-color: var(--ln); color: var(--tx);
+}
+.si-pad button:hover { background: rgba(120, 160, 255, .15); }
+.si-pad button:active { background: rgba(120, 160, 255, .24); }
+.glass-card .book-err {
+  background: rgba(147, 50, 31, .22); border-color: rgba(236, 160, 140, .45);
+  color: #ffb4a2;
+}
+.glass-card .book-actions .btn-ghost {
+  background: rgba(120, 160, 255, .06); border-color: var(--ln); color: var(--tx);
+}
 .account-name { font-weight: 700; color: #e9e2cd; }
 body.side-collapsed .account-card { display: none; }
 .signin-panel { max-width: 430px; margin: 24px auto; }

@@ -3424,3 +3424,102 @@
     }
   });
 })();
+
+/* ---- Stylist sign-in: the sidebar link opens a glass modal ----
+   PIN only (founder, 2026-11-30): the salon is implied by the
+   desk you are standing at and the PIN is unique on the team, so
+   the PIN alone names the account — the clock's own rule, reused
+   through /signin/pin/. The old door was a full-page chain
+   (page -> sign-in page -> redirect -> My day); the modal ends
+   it: success dismisses the modal and refreshes the page where
+   it stands, and a wrong PIN answers inside the modal. The
+   standalone /signin/ page remains for direct visits; without
+   JS this link simply goes there, as it always did. */
+(function () {
+  var modal = document.getElementById("signInModal");
+  if (!modal) return;
+  var link = document.getElementById("signInLink");
+  var pinInput = document.getElementById("siPin");
+  var errEl = document.getElementById("siErr");
+  var enterBtn = document.getElementById("siEnter");
+
+  function showErr(msg) {
+    errEl.textContent = msg || "";
+    errEl.classList.toggle("hidden", !msg);
+  }
+  function csrf() {
+    var t = modal.querySelector('input[name="csrfmiddlewaretoken"]');
+    return t ? t.value : "";
+  }
+  function reset() {
+    pinInput.value = "";
+    showErr("");
+    enterBtn.disabled = false;
+  }
+  function open(ev) {
+    if (ev) ev.preventDefault();
+    reset();
+    modal.classList.remove("hidden");
+    setTimeout(function () { pinInput.focus(); }, 30);
+  }
+  function close() {
+    modal.classList.add("hidden");
+    reset();
+  }
+  function submit() {
+    var pin = pinInput.value.trim();
+    if (!pin) { showErr("Type your PIN first."); return; }
+    showErr("");
+    enterBtn.disabled = true;
+    fetch(modal.getAttribute("data-signin-url"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": csrf() },
+      body: JSON.stringify({ pin: pin }),
+    }).then(function (r) {
+      return r.json().then(function (data) { return { status: r.status, data: data }; });
+    }).then(function (res) {
+      enterBtn.disabled = false;
+      if (!res.data || !res.data.ok) {
+        showErr((res.data && res.data.error) || "That PIN didn't work.");
+        pinInput.select();
+        return;
+      }
+      /* Signed in: the session is set. Dismiss and refresh the
+         page where it stands — its own reload, no chain. */
+      close();
+      window.location.reload();
+    }).catch(function () {
+      enterBtn.disabled = false;
+      showErr("Sign-in didn't answer — try again.");
+    });
+  }
+
+  if (link) link.addEventListener("click", open);
+  document.getElementById("siClose").addEventListener("click", close);
+  document.getElementById("siCancel").addEventListener("click", close);
+  enterBtn.addEventListener("click", submit);
+  pinInput.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+  });
+  pinInput.addEventListener("input", function () {
+    pinInput.value = pinInput.value.replace(/[^0-9]/g, "").slice(0, 8);
+  });
+  document.getElementById("siPad").addEventListener("click", function (ev) {
+    var btn = ev.target.closest("button");
+    if (!btn) return;
+    if (btn.getAttribute("data-digit")) {
+      if (pinInput.value.length < 8) pinInput.value += btn.getAttribute("data-digit");
+    } else if (btn.getAttribute("data-act") === "clear") {
+      pinInput.value = "";
+    } else if (btn.getAttribute("data-act") === "back") {
+      pinInput.value = pinInput.value.slice(0, -1);
+    }
+    pinInput.focus();
+  });
+  modal.addEventListener("click", function (ev) {
+    if (ev.target === modal) close();
+  });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && !modal.classList.contains("hidden")) close();
+  });
+})();
