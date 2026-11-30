@@ -508,6 +508,8 @@ class Command(BaseCommand):
                         str(a.price_override)
                         if a.price_override is not None else None
                     ),
+                    "deposit_due_amount": str(a.deposit_due_amount),
+                    "deposit_state": a.deposit_state,
                     "created_at": _dt(a.created_at),
                     "updated_at": _dt(a.updated_at),
                     "payload": a.payload,

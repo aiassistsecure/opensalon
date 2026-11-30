@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import models
 
 from clients.models import Client
@@ -31,6 +33,10 @@ class Appointment(StrictConstraints):
         PHONE = "phone", "Phone"
         WALK_IN = "walk_in", "Walk-in"
         UNKNOWN = "unknown", "Unknown"
+
+    class DepositState(models.TextChoices):
+        NONE = "none", "No deposit due"
+        DUE = "due", "Deposit due"
 
     # Stable id from the system the record was imported from, kept
     # under a generic (not provider-named) field: imports key on it
@@ -72,6 +78,19 @@ class Appointment(StrictConstraints):
     # book row itself is never mutated by a visit-level edit.
     price_override = models.DecimalField(
         max_digits=10, decimal_places=2, null=True, blank=True
+    )
+    # The deposit obligation recorded when the booking was made
+    # (online booking, from the salon's DepositPolicy): how much
+    # the guest owes to hold the booking, and that it is still
+    # owed. This records the obligation only — money actually
+    # taken lives in checkout.Deposit, never here, so a due
+    # deposit can never be mistaken for money on file.
+    deposit_due_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00")
+    )
+    deposit_state = models.CharField(
+        max_length=20, choices=DepositState.choices,
+        default=DepositState.NONE,
     )
     # Whole source record preserved verbatim (DYOR section 9),
     # so fields with no mapped column here — the source ``price``

@@ -84,6 +84,7 @@
     <button type="button" class="book-back" data-go="backToTimes">← Choose a different time</button>
     <h2 class="book-h">Your details</h2>
     <p class="book-pick" id="pickSummary"></p>
+    <p class="book-note" id="pickDeposit" hidden></p>
     <form method="post" action="{% if embed %}{% url 'webui:book_confirm_embed' %}{% else %}{% url 'webui:book_confirm' %}{% endif %}" class="set-form" id="bookForm">
       {% csrf_token %}
       <input type="hidden" name="format" value="json">
@@ -115,6 +116,7 @@
       <div class="book-done-check">✓</div>
       <h2 class="book-h">You're booked</h2>
       <p class="book-pick" id="doneSummary"></p>
+      <p class="book-note" id="doneDeposit" hidden></p>
       <p class="book-note">Come a few minutes early — we can't wait to see you.</p>
       <button type="button" class="btn-primary" id="againBtn">Book another visit</button>
     </section>
@@ -504,6 +506,22 @@
     room("pickSummary").textContent =
       state.payload.service.name + " with " + section.staff + " — " +
       day.label + " at " + start.label;
+    /* The deposit this pick would record, named before the
+       guest confirms — the label rides the availability
+       payload from the salon's deposit policy, so the figure
+       here is the figure the booking will carry. */
+    var svcInfo = AVAIL ? AVAIL.services[String(state.serviceId)] : null;
+    var depLabel = svcInfo && svcInfo.deposit_labels
+      ? svcInfo.deposit_labels[String(section.staff_id)] : null;
+    var depEl = room("pickDeposit");
+    if (depLabel) {
+      depEl.textContent =
+        "A deposit of " + depLabel + " is due to hold this booking.";
+      depEl.hidden = false;
+    } else {
+      depEl.textContent = "";
+      depEl.hidden = true;
+    }
     go("pickTime");
   }
   /* One delegated ear for every service button, wherever a
@@ -561,6 +579,16 @@
             body.summary.service + " with " + body.summary.staff + " — " +
             body.summary.when + ". See you soon, " +
             body.summary.name.split(" ")[0] + ".";
+          var doneDep = room("doneDeposit");
+          if (body.deposit_label) {
+            doneDep.textContent =
+              "A deposit of " + body.deposit_label +
+              " is due to hold this booking.";
+            doneDep.hidden = false;
+          } else {
+            doneDep.textContent = "";
+            doneDep.hidden = true;
+          }
           go("booked");
           toast(body.already
             ? "That time was already yours — you're booked."

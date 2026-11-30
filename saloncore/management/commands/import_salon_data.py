@@ -499,6 +499,7 @@ KNOWN_KEYS = {
                      "staff_member_external_id", "service_id",
                      "service_external_id", "service_name", "start",
                      "end", "status", "origin", "price_override",
+                     "deposit_due_amount", "deposit_state",
                      "created_at", "updated_at", "payload"},
     "appointment_notes": {"id", "appointment_id", "body",
                           "author_name", "created_at"},
@@ -1107,6 +1108,19 @@ def _validate(data):
                 and row["origin"] not in Appointment.Origin.values):
             raise CommandError(
                 f"Bad appointments origin: {row['origin']!r}.")
+        if row.get("deposit_due_amount") is not None:
+            try:
+                Decimal(str(row["deposit_due_amount"]))
+            except (InvalidOperation, ValueError) as exc:
+                raise CommandError(
+                    f"Bad appointments deposit_due_amount: "
+                    f"{row.get('deposit_due_amount')!r}.") from exc
+        if ("deposit_state" in row
+                and row["deposit_state"]
+                not in Appointment.DepositState.values):
+            raise CommandError(
+                f"Bad appointments deposit_state: "
+                f"{row['deposit_state']!r}.")
     for row in data["appointment_notes"]:
         _check_ref(appointment_ids, row["appointment_id"], "appointment")
     for row in data["roster_patterns"]:
@@ -2062,7 +2076,9 @@ def _build_slice3_previews(data):
             "service": db_service_key(a.service),
             "service_name": a.service_name, "start": a.start,
             "end": a.end, "status": a.status, "origin": a.origin,
-            "price_override": a.price_override, "payload": a.payload}
+            "price_override": a.price_override,
+            "deposit_due_amount": a.deposit_due_amount,
+            "deposit_state": a.deposit_state, "payload": a.payload}
     for i, row in enumerate(data["appointments"]):
         client, staff, service, service_ok, start, end = (
             file_appt_parts(row))
@@ -2074,7 +2090,13 @@ def _build_slice3_previews(data):
             "origin": row.get("origin", Appointment.Origin.UNKNOWN),
             "price_override": (
                 Decimal(str(row["price_override"]))
-                if row.get("price_override") is not None else None)}
+                if row.get("price_override") is not None else None),
+            "deposit_due_amount": (
+                Decimal(str(row["deposit_due_amount"]))
+                if row.get("deposit_due_amount") is not None
+                else Decimal("0.00")),
+            "deposit_state": row.get(
+                "deposit_state", Appointment.DepositState.NONE)}
         if "payload" in row:
             defaults["payload"] = row["payload"]
         key = file_appt.get(str(row["id"]))
@@ -3126,6 +3148,8 @@ class Command(BaseCommand):
                 "end": appt.end, "status": appt.status,
                 "origin": appt.origin,
                 "price_override": appt.price_override,
+                "deposit_due_amount": appt.deposit_due_amount,
+                "deposit_state": appt.deposit_state,
                 "payload": appt.payload}
             if appt.external_id:
                 appt_part.seed(("ext", appt.external_id), appt, state)
@@ -3164,6 +3188,14 @@ class Command(BaseCommand):
                 "price_override": (
                     Decimal(str(row["price_override"]))
                     if row.get("price_override") is not None else None
+                ),
+                "deposit_due_amount": (
+                    Decimal(str(row["deposit_due_amount"]))
+                    if row.get("deposit_due_amount") is not None
+                    else Decimal("0.00")
+                ),
+                "deposit_state": row.get(
+                    "deposit_state", Appointment.DepositState.NONE
                 ),
             }
             if "payload" in row:

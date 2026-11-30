@@ -383,6 +383,8 @@ class CompletenessTests(ExportTestCase):
         "status": ["status"],
         "origin": ["origin"],
         "price_override": ["price_override"],
+        "deposit_due_amount": ["deposit_due_amount"],
+        "deposit_state": ["deposit_state"],
         "payload": ["payload"],
         "created_at": ["created_at"],
         "updated_at": ["updated_at"],

@@ -13,6 +13,7 @@
 {% if error == "name" %}<p class="set-error">The salon name can't be empty — nothing was saved.</p>{% endif %}
 {% if error == "timezone" %}<p class="set-error">That timezone isn't a real IANA zone — nothing was saved. Example: America/New_York.</p>{% endif %}
 {% if error == "currency" %}<p class="set-error">Currency is a three-letter code like USD — nothing was saved.</p>{% endif %}
+{% if error == "deposit" %}<p class="set-error">The deposit needs a mode and a non-negative amount — nothing was saved.</p>{% endif %}
 <div class="pos-grid">
   <section class="pos-card">
     <h2 class="pos-h">Salon profile</h2>
@@ -30,9 +31,18 @@
       <label>Turn rotation (FREE TURN)
         <input type="checkbox" name="turn_rotation_enabled" {% if salon.turn_rotation_enabled %}checked{% endif %}>
       </label>
+      <label>Deposit to hold an online booking
+        <select name="deposit_kind">
+          {% for value, label in deposit_kind_choices %}<option value="{{ value }}"{% if deposit_kind == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Deposit amount (a percent of the booking total, or a flat amount in {{ salon.currency }})
+        <input type="text" name="deposit_value" value="{{ deposit_value }}" inputmode="decimal">
+      </label>
       <button type="submit" class="btn-primary">Save profile</button>
     </form>
     <p class="ins-note">The timezone drives the day book's clock, reminder windows and every report's idea of a "day" — change it deliberately. Turn rotation is off by default: the desk seats walk-ins from the queue by hand. Turn it on and the day book's Call next assigns turns automatically — a guest who asked for a specific stylist is always called to that stylist.</p>
+    <p class="ins-note">The deposit is what a guest owes to hold an online booking: percent takes that share of the booking's total, flat takes the amount (never more than the total).{% if deposit_is_default %} This salon hasn't set one yet, so the default is in force — percent at 25%.{% endif %} Choose "No deposit" to switch deposits off. Saving a mode here is the salon's own policy; the booking page names the amount before the guest confirms.</p>
   </section>
 
   <section class="pos-card">

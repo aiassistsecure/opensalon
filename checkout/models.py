@@ -571,6 +571,13 @@ class DepositPolicy(StrictConstraints):
         PERCENT = "percent", "Percent of total"
         FULL_PREPAY = "full_prepay", "Full prepayment"
 
+    # The default a salon runs on until it configures its own
+    # (Mark, 2026-11-30): percent mode at 25%. An explicit
+    # stored policy — including kind "none", the opt-out —
+    # replaces the default whole.
+    DEFAULT_KIND = Kind.PERCENT
+    DEFAULT_VALUE = Decimal("25")
+
     salon = models.OneToOneField(
         Salon, on_delete=models.CASCADE, related_name="deposit_policy"
     )
@@ -599,6 +606,21 @@ class DepositPolicy(StrictConstraints):
 
     def __str__(self):
         return f"Deposit policy — {self.salon} ({self.get_kind_display()})"
+
+    @classmethod
+    def for_salon(cls, salon):
+        """The salon's effective policy: its stored row, or —
+        when it has never configured one — the default (percent
+        mode at 25%) as an unsaved instance. Either way the
+        math a caller gets is :meth:`deposit_due`'s and no one
+        else's."""
+        policy = cls.objects.filter(salon=salon).first()
+        if policy is None:
+            policy = cls(
+                salon=salon, kind=cls.DEFAULT_KIND,
+                value=cls.DEFAULT_VALUE,
+            )
+        return policy
 
     def deposit_due(self, service_price_total):
         """Deposit owed on a booking totalling ``service_price_total``."""

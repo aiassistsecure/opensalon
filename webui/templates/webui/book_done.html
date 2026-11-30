@@ -16,6 +16,7 @@
   <section class="book-card">
     <h2 class="book-h">You're booked, {{ appointment.client.first_name }}</h2>
     <p class="book-pick">{{ appointment.service }} with {{ appointment.staff_member }}<br>{{ appointment.start|date:"l, F j" }} at {{ appointment.start|date:"g:i A" }}</p>
+    {% if deposit_label %}<p class="book-note">A deposit of {{ deposit_label }} is due to hold this booking.</p>{% endif %}
     <p class="book-note">If you need to change or cancel, call the salon and we'll take care of it.</p>
   </section>
 </main>
