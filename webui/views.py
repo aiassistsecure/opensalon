@@ -38,6 +38,7 @@ from django.views.decorators.http import require_POST
 
 from bookings.availability import _tz
 from bookings.daybook import blocks_for_day as feed_blocks_for_day
+from bookings.daybook import sale_state_for as feed_sale_state_for
 from bookings.models import Appointment, AppointmentNote, Break, TurnEntry
 from bookings.turns import (
     call_next,
@@ -631,6 +632,7 @@ def _day_book_context(request, *, light=False, kit=None):
                             and first_days.get(appt.client_id) == day
                         ),
                         "status": raw.status,
+                        "sale_state": raw.sale_state,
                         "status_label": _STATUS_LABELS.get(raw.status, raw.status),
                         "top": _pct(start, day_start, day_end),
                         "height": max(
@@ -2305,6 +2307,7 @@ def _tile_entry(tile, tz, visit_of):
         "start_min": start.hour * 60 + start.minute,
         "end_min": end.hour * 60 + end.minute,
         "status": tile["status"],
+        "sale_state": tile["sale_state"],
         "amount": str(tile["_amount"]) if tile["_amount"] is not None else None,
         "price_label": tile["price_label"],
         "time_label": tile["time_label"],
@@ -2378,6 +2381,7 @@ def _pack_entry_for(salon, appt, tz):
         "start_min": start.hour * 60 + start.minute,
         "end_min": end.hour * 60 + end.minute,
         "status": appt.status,
+        "sale_state": feed_sale_state_for(salon, appt),
         "amount": str(amount) if amount is not None else None,
         "price_label": _price_label(amount) if amount is not None else "",
         "time_label": (

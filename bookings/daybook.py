@@ -28,6 +28,9 @@ name (``StaffMember``'s default ordering)::
                 service_category_name, # ServiceCategory.name, "" if no service
                 start, end,            # aware datetimes, as stored
                 status,                # Appointment.status value
+                sale_state,            # till state: "" (no sale),
+                                       # "open" (at checkout), or
+                                       # "finalized" (sale settled)
             ),
             ...
         ),
@@ -37,6 +40,16 @@ Cancelled appointments are not blocks: they do not occupy the book
 (the same rule :mod:`bookings.availability` applies). Every other
 status is included, with ``status`` carried through so the UI can
 style e.g. arrived / in-service / no-show differently.
+
+``sale_state`` is the block's till story, read off the checkout
+app's sales for the same client on the same day (a sale carries
+no appointment link; its service lines name the visit's services,
+which is the join the till itself wrote). A visit whose sale is
+still open is AT CHECKOUT (``"open"``); once the sale completes
+the visit is FINALIZED (``"finalized"``) — the money has spoken,
+whatever the appointment's own status says (a deferred tender
+settles the sale without moving the appointment). Voided sales
+speak for nothing.
 
 ``breaks_for_day(salon, day)`` returns a list of ``StaffBreaks``
 (see its docstring) in the same staff order, and
@@ -67,6 +80,7 @@ class AppointmentBlock:
     start: datetime
     end: datetime
     status: str
+    sale_state: str = ""
 
 
 @dataclass(frozen=True)
@@ -112,6 +126,88 @@ def _day_bounds(salon, day):
     return day, start, start + timedelta(days=1)
 
 
+# Till states a block can carry, weakest to strongest: a
+# finalized sale outranks an open one when both name the line.
+_SALE_STATE_RANK = {"open": 1, "finalized": 2}
+
+
+def _sale_states(salon, day_start, day_end, client_ids):
+    """Till states for one day, keyed for appointment lookup.
+
+    Reads the salon's non-voided sales opened inside the day
+    bounds for the day's clients, and maps each service line to
+    ``"finalized"`` (its sale completed) or ``"open"`` (still at
+    the till). Lines key two ways — by service id, and by the
+    line's description (the service-name snapshot) — because an
+    appointment whose service is gone from the book still names
+    its service by snapshot. The checkout import is lazy:
+    checkout sits above bookings in the layering.
+    """
+    from checkout.models import Sale, SaleItem
+
+    states = {}
+    if not client_ids:
+        return states
+    sales = (
+        Sale.objects.filter(
+            salon=salon,
+            client_id__in=client_ids,
+            created_at__gte=day_start,
+            created_at__lt=day_end,
+        )
+        .exclude(status=Sale.Status.VOIDED)
+        .prefetch_related("items")
+    )
+    for sale in sales:
+        state = (
+            "finalized" if sale.status == Sale.Status.COMPLETED else "open"
+        )
+        for item in sale.items.all():
+            if item.kind != SaleItem.Kind.SERVICE:
+                continue
+            keys = []
+            if item.service_id is not None:
+                keys.append((sale.client_id, item.service_id))
+            if item.description:
+                keys.append((sale.client_id, "name:" + item.description))
+            for key in keys:
+                if _SALE_STATE_RANK[state] > _SALE_STATE_RANK.get(
+                    states.get(key), 0
+                ):
+                    states[key] = state
+    return states
+
+
+def _state_for(states, appt):
+    """One appointment's till state from a :func:`_sale_states` map."""
+    found = ""
+    keys = []
+    if appt.service_id is not None:
+        keys.append((appt.client_id, appt.service_id))
+    name = appt.service.name if appt.service else appt.service_name
+    if name:
+        keys.append((appt.client_id, "name:" + name))
+    for key in keys:
+        state = states.get(key, "")
+        if _SALE_STATE_RANK.get(state, 0) > _SALE_STATE_RANK.get(found, 0):
+            found = state
+    return found
+
+
+def sale_state_for(salon, appt):
+    """The till state of ONE appointment, from its own day's sales.
+
+    The single-appointment twin of the map :func:`blocks_for_day`
+    builds for a whole day — callers describing one block (the
+    pack entry for a fresh booking) read the same law here.
+    """
+    tz = _tz(salon)
+    day = appt.start.astimezone(tz).date()
+    _, day_start, day_end = _day_bounds(salon, day)
+    states = _sale_states(salon, day_start, day_end, {appt.client_id})
+    return _state_for(states, appt)
+
+
 def blocks_for_day(salon, day, appointments=None):
     """Per-staff columns of appointment blocks for ``salon`` on ``day``.
 
@@ -145,6 +241,10 @@ def blocks_for_day(salon, day, appointments=None):
             .select_related("client", "staff_member", "service", "service__category")
             .order_by("start")
         )
+    appointments = list(appointments)
+    sale_states = _sale_states(
+        salon, day_start, day_end, {a.client_id for a in appointments}
+    )
     by_staff = {member.pk: [] for member in staff}
     for appt in appointments:
         by_staff[appt.staff_member_id].append(AppointmentBlock(
@@ -160,6 +260,7 @@ def blocks_for_day(salon, day, appointments=None):
             start=appt.start,
             end=appt.end,
             status=appt.status,
+            sale_state=_state_for(sale_states, appt),
         ))
     return [
         StaffDayColumn(
