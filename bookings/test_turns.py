@@ -2,8 +2,15 @@ import datetime
 
 from django.test import TestCase
 
-from bookings.models import TurnEntry
-from bookings.turns import call_next, next_up, turns_taken_today, waiting_queue
+from bookings.models import Appointment, TurnEntry
+from bookings.turns import (
+    call_next,
+    convert_to_appointment,
+    next_up,
+    turns_taken_today,
+    waiting_queue,
+)
+from clients.models import Client
 from saloncore.models import Salon, Service, ServiceCategory
 from team.models import RosterPattern, StaffMember
 
@@ -223,3 +230,108 @@ class TurnRotationOffTests(TestCase):
         self.assertEqual(entry.status, TurnEntry.Status.WAITING)
         self.assertIsNone(entry.assigned_staff)
         self.assertIsNone(entry.called_at)
+
+
+class TurnConversionTests(TestCase):
+    """FT-5: one tap converts a turn into a day-book appointment."""
+
+    def setUp(self):
+        self.salon = Salon.objects.create(name="Example Salon", timezone="UTC")
+        self.staff = StaffMember.objects.create(
+            salon=self.salon, display_name="Stylist One")
+        self.staff2 = StaffMember.objects.create(
+            salon=self.salon, display_name="Stylist Two")
+        cat = ServiceCategory.objects.create(salon=self.salon, name="Hair")
+        self.service = Service.objects.create(
+            category=cat, name="Haircut", service_minutes=45)
+        self.now = datetime.datetime(2026, 11, 30, 10, 30, tzinfo=UTC)
+
+    def _entry(self, guest_name="Walk-in Guest", **kw):
+        kw.setdefault("salon", self.salon)
+        kw.setdefault("service", self.service)
+        return TurnEntry.objects.create(guest_name=guest_name, **kw)
+
+    def test_conversion_creates_the_appointment(self):
+        entry = self._entry("Guest One", assigned_staff=self.staff)
+        appt = convert_to_appointment(entry, now=self.now)
+        self.assertEqual(appt.staff_member, self.staff)
+        self.assertEqual(appt.service, self.service)
+        self.assertEqual(appt.service_name, "Haircut")
+        self.assertEqual(appt.start, self.now)
+        self.assertEqual(appt.end, self.now + datetime.timedelta(minutes=45))
+        self.assertEqual(appt.status, Appointment.Status.BOOKED)
+        self.assertEqual(appt.origin, Appointment.Origin.WALK_IN)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.IN_SERVICE)
+        self.assertEqual(entry.appointment, appt)
+        self.assertEqual(entry.seated_at, self.now)
+
+    def test_conversion_uses_requested_staff_and_credits_them(self):
+        entry = self._entry("Guest Two", requested_staff=self.staff2)
+        appt = convert_to_appointment(entry, now=self.now)
+        self.assertEqual(appt.staff_member, self.staff2)
+        entry.refresh_from_db()
+        self.assertEqual(entry.assigned_staff, self.staff2)
+        self.assertEqual(
+            turns_taken_today(self.salon, self.staff2, self.now.date()), 1)
+
+    def test_conversion_from_called(self):
+        entry = self._entry(
+            "Guest Three", assigned_staff=self.staff,
+            status=TurnEntry.Status.CALLED, called_at=self.now)
+        appt = convert_to_appointment(entry, now=self.now)
+        self.assertEqual(appt.staff_member, self.staff)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.IN_SERVICE)
+
+    def test_conversion_links_existing_client_by_phone(self):
+        client = Client.objects.create(
+            salon=self.salon, first_name="Known", last_name="Guest",
+            phone="555-0100")
+        entry = self._entry(
+            "Known Guest", phone="555-0100", assigned_staff=self.staff)
+        appt = convert_to_appointment(entry, now=self.now)
+        self.assertEqual(appt.client, client)
+        self.assertEqual(Client.objects.filter(salon=self.salon).count(), 1)
+
+    def test_conversion_creates_client_from_guest_name(self):
+        entry = self._entry(
+            "Mary Jane Watson", phone="555-0199", assigned_staff=self.staff)
+        appt = convert_to_appointment(entry, now=self.now)
+        self.assertEqual(appt.client.first_name, "Mary")
+        self.assertEqual(appt.client.last_name, "Jane Watson")
+        self.assertEqual(appt.client.phone, "555-0199")
+        self.assertEqual(appt.client.salon, self.salon)
+
+    def test_no_service_raises_and_writes_nothing(self):
+        entry = self._entry("Guest", service=None, assigned_staff=self.staff)
+        with self.assertRaises(ValueError):
+            convert_to_appointment(entry, now=self.now)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.WAITING)
+        self.assertIsNone(entry.appointment)
+        self.assertEqual(Appointment.objects.count(), 0)
+
+    def test_no_stylist_raises_and_writes_nothing(self):
+        entry = self._entry("Guest")
+        with self.assertRaises(ValueError):
+            convert_to_appointment(entry, now=self.now)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.WAITING)
+        self.assertEqual(Appointment.objects.count(), 0)
+        self.assertEqual(Client.objects.count(), 0)
+
+    def test_cannot_convert_twice(self):
+        entry = self._entry("Guest", assigned_staff=self.staff)
+        convert_to_appointment(entry, now=self.now)
+        with self.assertRaises(ValueError):
+            convert_to_appointment(entry, now=self.now)
+        self.assertEqual(Appointment.objects.count(), 1)
+
+    def test_finished_entry_cannot_convert(self):
+        entry = self._entry(
+            "Guest", assigned_staff=self.staff,
+            status=TurnEntry.Status.DONE)
+        with self.assertRaises(ValueError):
+            convert_to_appointment(entry, now=self.now)
+        self.assertEqual(Appointment.objects.count(), 0)
