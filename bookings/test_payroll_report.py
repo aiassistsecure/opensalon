@@ -78,42 +78,80 @@ class PayrollReportTests(TestCase):
 
     def test_goal_exactly_met_pays_commission(self):
         self._week(self.dawn)
-        self._sale(self.dawn, day(2), "1500.00")
+        self._sale(self.dawn, day(2), "1200.00")
         r = payroll_report(self.salon, MON, SUN)
         row = self._row(r, self.dawn)
         self.assertEqual(row.daily_service_goal, Decimal("300.00"))
         self.assertEqual(row.days_worked, 5)
-        # Period goal = daily goal x days worked: 5 x $300 = $1,500.
-        self.assertEqual(row.period_goal, Decimal("1500.00"))
-        self.assertEqual(row.service_revenue, Decimal("1500.00"))
+        # Period goal = daily goal x min(days worked, 4):
+        # $300 x 4 = $1,200 (the cap; see module docstring).
+        self.assertEqual(row.period_goal, Decimal("1200.00"))
+        self.assertEqual(row.service_revenue, Decimal("1200.00"))
         self.assertIs(row.goal_met, True)
         self.assertEqual(row.basis, "commission")
-        self.assertEqual(row.pay_amount, Decimal("645.00"))  # 43%
+        self.assertEqual(row.pay_amount, Decimal("516.00"))  # 43%
         self.assertEqual(row.flags, ())
-        self.assertEqual(r.total_pay, Decimal("645.00"))
+        self.assertEqual(r.total_pay, Decimal("516.00"))
         self.assertEqual(r.commission_rate, Decimal("0.4300"))
         self.assertEqual(r.fallback_hourly_rate, Decimal("15.00"))
 
     def test_goal_missed_by_one_dollar_pays_hourly(self):
         self._week(self.dawn)
-        self._sale(self.dawn, day(2), "1499.00")
+        self._sale(self.dawn, day(2), "1199.00")
         r = payroll_report(self.salon, MON, SUN)
         row = self._row(r, self.dawn)
-        self.assertEqual(row.period_goal, Decimal("1500.00"))
+        self.assertEqual(row.period_goal, Decimal("1200.00"))
         self.assertIs(row.goal_met, False)
         self.assertEqual(row.basis, "hourly")
         self.assertEqual(row.paid_work_minutes, 5 * 480)
         self.assertEqual(row.pay_amount, Decimal("600.00"))  # 40h x $15
 
-    def test_mark_example_figure_at_four_days(self):
-        # Mark's stated $1,200 period figure (2026-11-30) is what
-        # the formula yields for FOUR worked days at $300/day;
-        # see the payroll_report module docstring note.
+    def test_period_goal_at_four_days(self):
+        # Four worked days reach the cap exactly: 4 x $300.
         self._week(self.dawn, days=4)
         r = payroll_report(self.salon, MON, SUN)
         row = self._row(r, self.dawn)
         self.assertEqual(row.days_worked, 4)
         self.assertEqual(row.period_goal, Decimal("1200.00"))
+
+    def test_period_goal_capped_at_five_and_six_days(self):
+        # Mark's settled rule (2026-11-30): the period goal caps
+        # at four days' worth, so 5- and 6-day stylists both
+        # face the flat $1,200 goal at the $300 default.
+        six = StaffMember.objects.create(
+            salon=self.salon, display_name="Six Day")
+        self._week(self.dawn)        # 5 days
+        self._week(six, days=6)      # 6 days
+        r = payroll_report(self.salon, MON, SUN)
+        dawn = self._row(r, self.dawn)
+        self.assertEqual(dawn.days_worked, 5)
+        self.assertEqual(dawn.period_goal, Decimal("1200.00"))
+        six_row = self._row(r, six)
+        self.assertEqual(six_row.days_worked, 6)
+        self.assertEqual(six_row.period_goal, Decimal("1200.00"))
+
+    def test_period_goal_prorated_at_three_days(self):
+        # Below the cap the goal pro-rates at the daily goal:
+        # 3 days x $300 = $900 (2 days -> $600 is pinned by
+        # test_days_worked_counts_distinct_tracked_days).
+        self._week(self.dawn, days=3)
+        r = payroll_report(self.salon, MON, SUN)
+        row = self._row(r, self.dawn)
+        self.assertEqual(row.days_worked, 3)
+        self.assertEqual(row.period_goal, Decimal("900.00"))
+
+    def test_custom_daily_goal_under_the_cap(self):
+        # The cap scales with the daily goal: $500/day over a
+        # 5-day week is a $2,000 period goal, not $2,500.
+        update_staff_member(self.salon, self.dawn, daily_service_goal="500")
+        self._week(self.dawn)
+        self._sale(self.dawn, day(2), "2000.00")
+        r = payroll_report(self.salon, MON, SUN)
+        row = self._row(r, self.dawn)
+        self.assertEqual(row.daily_service_goal, Decimal("500.00"))
+        self.assertEqual(row.period_goal, Decimal("2000.00"))
+        self.assertIs(row.goal_met, True)
+        self.assertEqual(row.pay_amount, Decimal("860.00"))  # 43% of $2,000
 
     def test_days_worked_counts_distinct_tracked_days(self):
         two = StaffMember.objects.create(
@@ -170,6 +208,32 @@ class PayrollReportTests(TestCase):
                          Decimal("750.00"))  # 50% of $1,500
         self.assertEqual(self._row(r, hourly).pay_amount,
                          Decimal("160.00"))  # 8h x $20
+
+    def test_stylist_rate_overrides_beat_salon_defaults(self):
+        # Mark (2026-11-30): rates are per-stylist when set on
+        # the member's record; the salon rates are the fallback.
+        update_staff_member(self.salon, self.dawn,
+                            payroll_commission_rate="0.5000")
+        hourly = StaffMember.objects.create(
+            salon=self.salon, display_name="Hourly One")
+        update_staff_member(self.salon, hourly,
+                            payroll_fallback_hourly_rate="20.00")
+        self._week(self.dawn)
+        self._sale(self.dawn, day(2), "1500.00")  # over the $1,200 goal
+        self._session(hourly, day(0))
+        self._sale(hourly, day(0), "100.00")  # below the $300 goal
+        r = payroll_report(self.salon, MON, SUN)
+        dawn = self._row(r, self.dawn)
+        self.assertEqual(dawn.commission_rate, Decimal("0.5000"))
+        self.assertEqual(dawn.fallback_hourly_rate, Decimal("15.00"))
+        self.assertEqual(dawn.pay_amount, Decimal("750.00"))  # 50%
+        other = self._row(r, hourly)
+        self.assertEqual(other.commission_rate, Decimal("0.4300"))
+        self.assertEqual(other.fallback_hourly_rate, Decimal("20.00"))
+        self.assertEqual(other.pay_amount, Decimal("160.00"))  # 8h x $20
+        # The report header still carries the salon-wide rates.
+        self.assertEqual(r.commission_rate, Decimal("0.4300"))
+        self.assertEqual(r.fallback_hourly_rate, Decimal("15.00"))
 
     def test_custom_daily_goal_and_unattributed_revenue(self):
         update_staff_member(self.salon, self.dawn, daily_service_goal="250")

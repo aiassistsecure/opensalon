@@ -4,8 +4,8 @@ Backend only, read-only. Built ON TOP of
 :mod:`bookings.payroll_report` — goals, revenue, minutes and
 pay are that service's alone; this module never recomputes
 them. One row per staff member in the service's ``by_staff``,
-with the report's rates repeated on every row so a single row
-stands alone. ``goal_met`` renders as ``yes`` / ``no`` and is
+with the stylist's effective rates (their own override, else
+the salon's) on every row so a single row stands alone. ``goal_met`` renders as ``yes`` / ``no`` and is
 blank when the stylist had no tracked days (goal not
 measurable); ``flags`` are joined with ``;``. Empty
 salon/range = header alone. Lines end "\\n".
