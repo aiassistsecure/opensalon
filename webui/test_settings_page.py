@@ -74,6 +74,29 @@ class SettingsPageTests(TestCase):
         self.salon.refresh_from_db()
         self.assertEqual(self.salon.name, "Old Name")
 
+    def test_save_turn_rotation_toggle(self):
+        # Off by default; the checkbox on the profile form turns
+        # it on, and a save without the checkbox turns it back off.
+        self.assertFalse(self.salon.turn_rotation_enabled)
+        response = self.client.post(
+            reverse("webui:settings_save"),
+            {
+                "name": "Old Name",
+                "timezone": "UTC",
+                "currency": "USD",
+                "turn_rotation_enabled": "on",
+            },
+        )
+        self.assertIn("saved=1", response.url)
+        self.salon.refresh_from_db()
+        self.assertTrue(self.salon.turn_rotation_enabled)
+        self.client.post(
+            reverse("webui:settings_save"),
+            {"name": "Old Name", "timezone": "UTC", "currency": "USD"},
+        )
+        self.salon.refresh_from_db()
+        self.assertFalse(self.salon.turn_rotation_enabled)
+
     def test_save_is_post_only(self):
         response = self.client.get(reverse("webui:settings_save"))
         self.assertEqual(response.status_code, 405)

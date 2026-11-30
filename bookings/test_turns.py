@@ -109,7 +109,8 @@ class TurnEntryTests(TestCase):
 
 class TurnRotationTests(TestCase):
     def setUp(self):
-        self.salon = Salon.objects.create(name="Example Salon", timezone="UTC")
+        self.salon = Salon.objects.create(
+            name="Example Salon", timezone="UTC", turn_rotation_enabled=True)
         self.staff = StaffMember.objects.create(
             salon=self.salon, display_name="Stylist One")
         self.staff2 = StaffMember.objects.create(
@@ -147,18 +148,78 @@ class TurnRotationTests(TestCase):
         self.assertEqual(
             next_up(self.salon, TODAY, service=self.service), self.staff2)
 
-    def test_call_next_assigns_rotation_not_the_request(self):
+    def test_call_next_assigns_rotation_for_unlocked_entry(self):
         self._entry("Served", assigned_staff=self.staff,
                     status=TurnEntry.Status.DONE)
-        entry = self._entry("Waiting", requested_staff=self.staff)
+        entry = self._entry("Waiting")
         called = call_next(self.salon, TODAY)
         self.assertEqual(called.pk, entry.pk)
         self.assertEqual(called.assigned_staff, self.staff2)
         self.assertEqual(called.status, TurnEntry.Status.CALLED)
         self.assertIsNotNone(called.called_at)
 
+    def test_call_next_locked_request_wins_over_rotation(self):
+        # The guest asked for Stylist One: even though the rotation
+        # would pick Stylist Two (One already took a turn), the
+        # entry is locked to the requested stylist.
+        self._entry("Served", assigned_staff=self.staff,
+                    status=TurnEntry.Status.DONE)
+        entry = self._entry("Waiting", requested_staff=self.staff)
+        called = call_next(self.salon, TODAY)
+        self.assertEqual(called.pk, entry.pk)
+        self.assertEqual(called.assigned_staff, self.staff)
+        self.assertEqual(called.status, TurnEntry.Status.CALLED)
+        self.assertIsNotNone(called.called_at)
+
+    def test_call_next_locked_ineligible_calls_around(self):
+        # Head of queue is locked to Stylist Two, who is not
+        # working today: the call goes around them to the next
+        # unlocked entry, and the locked entry stays waiting.
+        RosterPattern.objects.filter(staff_member=self.staff2).delete()
+        locked = self._entry("Locked", requested_staff=self.staff2)
+        nxt = self._entry("Next")
+        called = call_next(self.salon, TODAY)
+        self.assertEqual(called.pk, nxt.pk)
+        self.assertEqual(called.assigned_staff, self.staff)
+        locked.refresh_from_db()
+        self.assertEqual(locked.status, TurnEntry.Status.WAITING)
+        self.assertIsNone(locked.assigned_staff)
+
+    def test_call_next_locked_only_queue_ineligible_returns_none(self):
+        RosterPattern.objects.filter(staff_member=self.staff2).delete()
+        locked = self._entry("Locked", requested_staff=self.staff2)
+        self.assertIsNone(call_next(self.salon, TODAY))
+        locked.refresh_from_db()
+        self.assertEqual(locked.status, TurnEntry.Status.WAITING)
+
     def test_call_next_empty_queue_and_nobody_working(self):
         self.assertIsNone(call_next(self.salon, TODAY))
         self._entry("Waiting")
         RosterPattern.objects.all().delete()
         self.assertIsNone(call_next(self.salon, TODAY))
+
+
+class TurnRotationOffTests(TestCase):
+    """Rotation defaults OFF: call_next is a no-op and the desk
+    works the queue by hand."""
+
+    def setUp(self):
+        self.salon = Salon.objects.create(name="Example Salon", timezone="UTC")
+        self.staff = StaffMember.objects.create(
+            salon=self.salon, display_name="Stylist One")
+        RosterPattern.objects.create(
+            staff_member=self.staff, weekday=TODAY.weekday(),
+            start_time=datetime.time(9, 0), end_time=datetime.time(17, 0))
+
+    def test_rotation_defaults_off_on_the_salon(self):
+        self.assertFalse(self.salon.turn_rotation_enabled)
+
+    def test_call_next_off_returns_none_and_touches_nothing(self):
+        entry = TurnEntry.objects.create(
+            salon=self.salon, guest_name="Waiting",
+            requested_staff=self.staff)
+        self.assertIsNone(call_next(self.salon, TODAY))
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.WAITING)
+        self.assertIsNone(entry.assigned_staff)
+        self.assertIsNone(entry.called_at)

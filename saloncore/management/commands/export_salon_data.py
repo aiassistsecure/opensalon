@@ -367,6 +367,7 @@ class Command(BaseCommand):
                     "payroll_commission_rate": str(s.payroll_commission_rate),
                     "payroll_fallback_hourly_rate": str(
                         s.payroll_fallback_hourly_rate),
+                    "turn_rotation_enabled": s.turn_rotation_enabled,
                     "tagline": s.tagline,
                     "logo_url": s.logo_url,
                     "primary_color": s.primary_color,

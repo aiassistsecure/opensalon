@@ -111,21 +111,43 @@ def next_up(salon, on_date, service=None):
 
 
 def call_next(salon, on_date):
-    """Call the head of the queue: assign the member who is up.
+    """Call the first callable entry in the queue, or None.
 
-    The entry's own service decides capability. Returns the called
-    entry, or None when the queue is empty or nobody eligible is
-    working. A guest's requested_staff is a preference recorded on
-    the entry — rotation, not the request, decides who is called.
+    Rotation is a salon setting (Salon.turn_rotation_enabled) and
+    is OFF by default: with it off this returns None and changes
+    nothing — the desk works the queue by hand with the board's
+    per-entry actions.
+
+    With rotation on, entries are considered in arrival order and
+    the first callable one is called:
+
+    - An entry with a requested_staff is LOCKED to that stylist:
+      callable only when the requested stylist is eligible today
+      (roster + capability for the entry's service), and then
+      assigned to the requested stylist — never the rotation pick.
+      A locked entry whose stylist is not eligible today is
+      skipped for this call (call-around) and stays waiting.
+    - An entry with no request is assigned by the rotation
+      (next_up, whose capability filter reads the entry's own
+      service); if nobody eligible can take it, it is skipped too.
+
+    Returns the called entry, or None when no entry is callable.
     """
-    entry = waiting_queue(salon).first()
-    if entry is None:
+    if salon is None or not salon.turn_rotation_enabled:
         return None
-    member = next_up(salon, on_date, service=entry.service)
-    if member is None:
-        return None
-    entry.assigned_staff = member
-    entry.status = TurnEntry.Status.CALLED
-    entry.called_at = timezone.now()
-    entry.save(update_fields=["assigned_staff", "status", "called_at", "updated_at"])
-    return entry
+    for entry in waiting_queue(salon).select_related("requested_staff"):
+        if entry.requested_staff_id:
+            eligible = eligible_staff(salon, on_date, service=entry.service)
+            if not any(m.pk == entry.requested_staff_id for m in eligible):
+                continue
+            member = entry.requested_staff
+        else:
+            member = next_up(salon, on_date, service=entry.service)
+            if member is None:
+                continue
+        entry.assigned_staff = member
+        entry.status = TurnEntry.Status.CALLED
+        entry.called_at = timezone.now()
+        entry.save(update_fields=["assigned_staff", "status", "called_at", "updated_at"])
+        return entry
+    return None

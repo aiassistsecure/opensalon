@@ -1,12 +1,14 @@
 <section class="turnboard" aria-label="Walk-in turn board">
   <div class="turnboard-head">
     <div class="turnboard-title">FREE TURN <span class="turnboard-sub">Walk-in board</span></div>
+    {% if turn_board.rotation_enabled %}
     <form method="post" action="{% url 'webui:daybook_turn_call_next' %}">{% csrf_token %}
       <button type="submit" class="btn-grad" {% if not turn_board.waiting %}disabled{% endif %}>Call next{% if turn_board.next_up_name %} · {{ turn_board.next_up_name }}{% endif %}</button>
     </form>
+    {% else %}
+    <span class="turnboard-sub">Turn rotation is off — guests are seated from the queue.</span>
+    {% endif %}
   </div>
-  {% url 'webui:turn_join' as join_url %}
-  <div class="turnboard-join">Guest join link for the door QR: <a href="{{ join_url }}">{{ join_url }}</a></div>
 
   <div class="turnboard-cols">
     <div class="turnboard-queue">

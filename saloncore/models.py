@@ -312,6 +312,11 @@ class Salon(models.Model):
     payroll_fallback_hourly_rate = models.DecimalField(
         max_digits=8, decimal_places=2, default=Decimal("15.00")
     )
+    # FREE TURN rotation is optional and OFF by default: the desk
+    # runs the floor and seats walk-ins from the queue by hand.
+    # Turning it on lets the board's Call next auto-assign turns
+    # (see bookings.turns.call_next).
+    turn_rotation_enabled = models.BooleanField(default=False)
     tagline = models.CharField(max_length=200, blank=True, default="")
     logo_url = models.URLField(max_length=500, blank=True, default="")
     primary_color = models.CharField(

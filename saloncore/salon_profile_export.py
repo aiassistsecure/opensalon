@@ -19,7 +19,7 @@ field renders on its own.
 Columns are only real model fields, in the salon_data
 bundle's order: ``id``, ``name``, ``timezone``, ``currency``,
 ``payroll_commission_rate``, ``payroll_fallback_hourly_rate``,
-``tagline``, ``logo_url``, ``primary_color``,
+``turn_rotation_enabled``, ``tagline``, ``logo_url``, ``primary_color``,
 ``accent_color``, ``created_at`` and ``updated_at``
 (datetimes ISO-8601 with timezone; the payroll rates render
 as their decimal strings, as money does in the bundle). The
@@ -57,6 +57,7 @@ SALON_FIELDNAMES = [
     "currency",
     "payroll_commission_rate",
     "payroll_fallback_hourly_rate",
+    "turn_rotation_enabled",
     "tagline",
     "logo_url",
     "primary_color",
@@ -81,6 +82,7 @@ def salon_profile_row(salon):
         "payroll_commission_rate": str(salon.payroll_commission_rate),
         "payroll_fallback_hourly_rate": str(
             salon.payroll_fallback_hourly_rate),
+        "turn_rotation_enabled": salon.turn_rotation_enabled,
         "tagline": salon.tagline,
         "logo_url": salon.logo_url,
         "primary_color": salon.primary_color,
