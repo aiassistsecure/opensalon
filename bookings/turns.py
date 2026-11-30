@@ -6,6 +6,8 @@ assigned to it once the guest is in service or done; turns are a
 same-day affair, so "today" is the entry's arrival date.
 """
 
+from django.db.models import Count, Max
+
 from bookings.models import TurnEntry
 
 TAKEN_STATUSES = (TurnEntry.Status.IN_SERVICE, TurnEntry.Status.DONE)
@@ -34,6 +36,35 @@ def turns_taken_today(salon, staff_member, date):
         status__in=TAKEN_STATUSES,
         created_at__date=date,
     ).count()
+
+
+def taken_map(salon, date):
+    """{staff_member_id: (turns taken, last taken at)} for one day.
+
+    One grouped pass over the day's taken entries, however many
+    members the floor has. The board's counters and the rotation
+    both read their fairness facts here: on a scan-priced store
+    the per-member reads this replaces (a count and a latest-row
+    lookup for every eligible member) cost a full pass each, so
+    the board's price grew with the size of the team. Counts and
+    last-taken stamps are exactly :func:`turns_taken_today`'s and
+    the rotation's latest-entry read, grouped by assignee.
+    """
+    if salon is None:
+        return {}
+    rows = (
+        TurnEntry.objects.filter(
+            salon=salon,
+            status__in=TAKEN_STATUSES,
+            created_at__date=date,
+            assigned_staff__isnull=False,
+        )
+        .values("assigned_staff_id")
+        .annotate(n=Count("id"), last=Max("created_at"))
+    )
+    return {
+        row["assigned_staff_id"]: (row["n"], row["last"]) for row in rows
+    }
 
 
 # --- Rotation: who is up next -------------------------------------------
@@ -88,21 +119,27 @@ def _last_taken_at(salon, staff_member, on_date):
     return entry.created_at if entry else None
 
 
-def next_up(salon, on_date, service=None):
+def next_up(salon, on_date, service=None, taken=None):
     """The member whose turn it is, or None when nobody is eligible.
 
     Fairness order: fewest turns taken today first; among equals,
     the member whose last turn was longest ago (never today = first);
     member id breaks any remaining tie, so the answer is stable.
+
+    ``taken`` is a :func:`taken_map` the caller already built for
+    the day; without one the map is built here — either way the
+    fairness facts cost one grouped pass, never a scan per member.
     """
     members = eligible_staff(salon, on_date, service=service)
     if not members:
         return None
+    if taken is None:
+        taken = taken_map(salon, on_date)
 
     def key(member):
-        last = _last_taken_at(salon, member, on_date)
+        count, last = taken.get(member.pk, (0, None))
         return (
-            turns_taken_today(salon, member, on_date),
+            count,
             last if last is not None else _NEVER,
             member.pk,
         )

@@ -11,7 +11,9 @@ stylist locks the entry to that stylist.
 
 import datetime
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -44,6 +46,31 @@ class TurnBoardTests(TestCase):
 
     def _board(self, **params):
         return self.client.get(reverse("webui:daybook"), params)
+
+    def test_board_turn_queries_do_not_grow_with_the_floor(self):
+        # The board's fairness facts come from one grouped pass:
+        # however many stylists are rostered, the page pays the
+        # same number of turn-entry queries. The per-member count
+        # (and latest-row) reads this replaces grew with the team.
+        def turn_queries():
+            with CaptureQueriesContext(connection) as ctx:
+                self._board()
+            return sum(
+                1 for q in ctx.captured_queries
+                if '"bookings_turnentry"' in q["sql"]
+            )
+
+        self._entry("Seated", assigned_staff=self.staff,
+                    status=TurnEntry.Status.IN_SERVICE)
+        two_members = turn_queries()
+        for i in range(3):
+            member = StaffMember.objects.create(
+                salon=self.salon, display_name=f"Stylist Extra {i}")
+            RosterPattern.objects.create(
+                staff_member=member, weekday=self.today.weekday(),
+                start_time=datetime.time(9, 0),
+                end_time=datetime.time(17, 0))
+        self.assertEqual(turn_queries(), two_members)
 
     # --- rendering ---------------------------------------------------
 
