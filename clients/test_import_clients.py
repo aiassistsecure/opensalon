@@ -9,10 +9,13 @@ import json
 import tempfile
 
 from django.core.management import CommandError, call_command
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from clients.export_all import export_all_clients
+from clients.management.commands.import_clients import _import_notes
 from clients.models import Client, ClientNote
 from saloncore.models import Salon
 
@@ -498,6 +501,106 @@ class ImportClientsDryRunTests(TestCase):
         self.assertEqual(ClientNote.objects.count(), 1)
         self.assertEqual(
             Client.objects.get(external_id="dry-1").first_name, "Dry")
+
+
+class ImportClientsNotesPreloadTests(TestCase):
+    """The notes pass preloads the salon's clients and their stored
+    notes once and matches in memory. The per-client queries it
+    replaced paid a full scan per note-carrying client on the
+    embedded NEDB backend, so a real book's notes pass crawled.
+    These tests pin the counts to the pre-fix behaviour and guard
+    the query count so the pass cannot regress to per-client reads.
+    """
+
+    def run_import(self, payload, **kwargs):
+        out = io.StringIO()
+        call_command("import_clients", _write(payload), stdout=out,
+                     **kwargs)
+        return out.getvalue()
+
+    @staticmethod
+    def _summary(out):
+        line = [ln for ln in out.splitlines()
+                if ln.startswith("IMPORT_SUMMARY ")][0]
+        return json.loads(line[len("IMPORT_SUMMARY "):])
+
+    # String notes, list notes with authors, an in-file duplicate, a
+    # blank body, a non-dict entry and a note whose client is not in
+    # the salon (counted skipped via the missing-client branch when
+    # _import_notes is called directly; through the command every
+    # accepted row's client exists, so the mix below is exercised
+    # end-to-end for the shapes the command can produce).
+    PAYLOAD = [
+        {"clientId": "np-1", "firstName": "String", "lastName": "Note",
+         "notes": "Formula: 6N + 20 vol."},
+        {"external_id": "np-2", "first_name": "List", "last_name": "Note",
+         "notes": [
+             {"body": "Patch test ok", "author_name": "Desk",
+              "created_at": "2026-01-15T10:00:00+00:00"},
+             {"body": "Patch test ok", "author_name": "Desk"},
+             {"body": "  ", "author_name": "Desk"},
+             "not-a-dict",
+             {"body": "Prefers quiet chair", "author_name": ""},
+         ]},
+        {"clientId": "np-3", "firstName": "No", "lastName": "Notes"},
+    ]
+
+    def test_notes_counts_and_rows_match_pre_fix_behaviour(self):
+        summary = self._summary(self.run_import(payload=self.PAYLOAD))
+        # np-1: 1 created. np-2: 2 created (patch test + quiet chair),
+        # 3 skipped (in-file duplicate, blank body, non-dict entry).
+        self.assertEqual(summary["notes_created"], 3)
+        self.assertEqual(summary["notes_skipped"], 3)
+        self.assertEqual(ClientNote.objects.count(), 3)
+        string_note = ClientNote.objects.get(
+            client__external_id="np-1")
+        self.assertEqual(string_note.body, "Formula: 6N + 20 vol.")
+        self.assertEqual(string_note.author_name, "")
+        patch = ClientNote.objects.get(
+            client__external_id="np-2", body="Patch test ok")
+        self.assertEqual(patch.author_name, "Desk")
+        # The parseable source created_at is restored, exactly as
+        # the per-row create + update path stored it.
+        self.assertEqual(
+            patch.created_at,
+            datetime.datetime(2026, 1, 15, 10, 0,
+                              tzinfo=datetime.timezone.utc))
+
+    def test_second_run_creates_zero_notes(self):
+        self.run_import(payload=self.PAYLOAD)
+        summary = self._summary(self.run_import(payload=self.PAYLOAD))
+        self.assertEqual(summary["notes_created"], 0)
+        # Every note in the file now matches a stored one or is
+        # unimportable: 1 (np-1) + 5 (np-2) all counted skipped.
+        self.assertEqual(summary["notes_skipped"], 6)
+        self.assertEqual(ClientNote.objects.count(), 3)
+
+    def _notes_pass_queries(self, client_count):
+        salon = Salon.objects.create(name=f"Q{client_count}")
+        notes_by_external_id = {}
+        for i in range(client_count):
+            external_id = f"q-{client_count}-{i}"
+            Client.objects.create(
+                salon=salon, external_id=external_id,
+                first_name="Q", last_name=f"{i}")
+            notes_by_external_id[external_id] = [
+                {"body": f"note {i}", "author_name": "Desk"}]
+        stats = dict.fromkeys(
+            ["notes_created", "notes_skipped",
+             "naive_datetimes_made_aware", "datetimes_dropped"], 0)
+        with CaptureQueriesContext(connection) as ctx:
+            _import_notes(salon, notes_by_external_id, stats)
+        self.assertEqual(stats["notes_created"], client_count)
+        return len(ctx.captured_queries)
+
+    def test_notes_pass_query_count_does_not_scale_per_client(self):
+        few = self._notes_pass_queries(5)
+        many = self._notes_pass_queries(40)
+        # Two preloads + chunked bulk inserts, independent of how
+        # many clients carry notes. The pre-fix pass paid two
+        # queries per note-carrying client.
+        self.assertEqual(few, many)
+        self.assertLessEqual(many, 6)
 
 
 class ImportClientsFileErrorTests(TestCase):
