@@ -442,6 +442,14 @@ class Command(BaseCommand):
                     "active": m.active, "pin": m.pin,
                     "email": m.email,
                     "daily_service_goal": str(m.daily_service_goal),
+                    "payroll_commission_rate": (
+                        str(m.payroll_commission_rate)
+                        if m.payroll_commission_rate is not None
+                        else None),
+                    "payroll_fallback_hourly_rate": (
+                        str(m.payroll_fallback_hourly_rate)
+                        if m.payroll_fallback_hourly_rate is not None
+                        else None),
                 }
                 for m in staff
             ],

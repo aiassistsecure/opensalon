@@ -20,6 +20,7 @@ from checkout.models import Sale, SaleItem
 from clients.models import Client
 from saloncore.models import Salon, Service, ServiceCategory
 from team.models import AttendanceRecord, StaffMember
+from team.update_staff_member import update_staff_member
 
 MON = datetime.date(2026, 11, 2)
 SUN = datetime.date(2026, 11, 8)
@@ -67,13 +68,23 @@ class PayrollReportExportTests(TestCase):
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row["staff_name"], "Dawn Davalos")
-        self.assertEqual(row["period_goal"], "1500.00")
+        self.assertEqual(row["period_goal"], "1200.00")
         self.assertEqual(row["goal_met"], "yes")
         self.assertEqual(row["basis"], "commission")
         self.assertEqual(row["pay_amount"], "645.00")
         self.assertEqual(row["commission_rate"], "0.4300")
         self.assertEqual(row["fallback_hourly_rate"], "15.00")
         self.assertEqual(row["flags"], "")
+
+    def test_rows_carry_stylist_override_rates(self):
+        update_staff_member(self.salon, self.dawn,
+                            payroll_commission_rate="0.5000")
+        rows = payroll_report_rows(self.salon, MON, SUN)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["commission_rate"], "0.5000")
+        self.assertEqual(row["fallback_hourly_rate"], "15.00")
+        self.assertEqual(row["pay_amount"], "750.00")  # 50% of $1,500
 
     def test_csv_header_and_row(self):
         text = export_payroll_report_csv(self.salon, MON, SUN)

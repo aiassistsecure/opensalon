@@ -3,23 +3,32 @@
 Backend only, read-only. The pay rule (Mark, Mint, 2026-11-30):
 each stylist has a daily service-revenue goal
 (``StaffMember.daily_service_goal``, default $300). For a pay
-period the goal scales by the days the stylist actually worked
-— tracked time, not the roster. Service revenue at or above
-the period goal earns commission at the salon's
-``payroll_commission_rate`` (default 43%) on that service
-revenue. Below goal there is no commission: the stylist is
-paid the salon's ``payroll_fallback_hourly_rate`` (default
-$15) per paid tracked hour instead. Both rates are salon
-configuration (``saloncore.Salon`` fields), never constants
+period the goal scales by the days the stylist actually
+worked — tracked time, not the roster — capped at four days'
+worth: the period goal is ``daily goal x min(days worked,
+4)``, so at the $300 default a stylist who works four or
+more days faces a flat $1,200 period goal, and fewer days
+pro-rate at the daily goal (3 days $900, 2 days $600).
+Service revenue at or above the period goal earns commission
+at the stylist's commission rate (default 43%) on that
+service revenue. Below goal there is no commission: the
+stylist is paid their fallback hourly rate (default $15)
+per paid tracked hour instead. Rates are per-stylist, per
+Mark's ruling (2026-11-30): a stylist's own
+``StaffMember.payroll_commission_rate`` /
+``payroll_fallback_hourly_rate`` override, when set on their
+record, wins; when null, the salon-wide configuration
+(``saloncore.Salon`` fields of the same names) applies.
+Either way the rates a row was paid under are carried on
+the row itself, for the record. Rates are never constants
 here.
 
-Note on the example figures: Mark stated the rule with
-"$300/day" and "a 5-day stylist needs $1,200" in the same
-breath, but $300 x 5 = $1,500 — $1,200 is what the formula
-yields for four worked days. This module implements the
-formula as stated (daily goal x days actually worked); if
-the intent was a flat $1,200 goal for a 5-day week, that is
-a one-line change to the period-goal computation below.
+Ruling history: Mark first stated the rule with "$300/day"
+and "a 5-day stylist needs $1,200" in the same breath, which
+a plain daily-goal-x-days formula does not yield ($300 x 5 =
+$1,500). Asked to settle it (2026-11-30), he ruled for the
+flat $1,200 at five days, pro-rated at the daily goal below
+five days — the four-day cap above is that settled rule.
 
 Built on the existing feeds, re-querying none of their rows:
 clocked minutes and the paid/unpaid break split come from
@@ -101,6 +110,8 @@ class StaffPayrollReportRow:
     unpaid_break_minutes: int = 0
     paid_work_minutes: int = 0
     paid_hours: Decimal = _ZERO
+    commission_rate: Decimal = Decimal("0.43")
+    fallback_hourly_rate: Decimal = Decimal("15.00")
     pay_amount: Decimal = _ZERO
     flags: tuple = ()
 
@@ -118,6 +129,8 @@ class StaffPayrollReportRow:
             "unpaid_break_minutes": self.unpaid_break_minutes,
             "paid_work_minutes": self.paid_work_minutes,
             "paid_hours": str(self.paid_hours),
+            "commission_rate": str(self.commission_rate),
+            "fallback_hourly_rate": str(self.fallback_hourly_rate),
             "pay_amount": str(self.pay_amount),
             "flags": list(self.flags),
         }
@@ -231,7 +244,9 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
         paid_work_minutes = max(actual - unpaid, 0)
         days = days_by_pk.get(pk, 0)
         revenue = revenue_by_pk.get(pk, _ZERO)
-        period_goal = _money(goal * days)
+        # Period goal: daily goal x days worked, capped at four
+        # days' worth (Mark's ruling, 2026-11-30 — see docstring).
+        period_goal = _money(goal * min(days, 4))
         flags = []
         if days == 0:
             goal_met = None
@@ -245,11 +260,23 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
             goal_met, basis = False, BASIS_HOURLY
         if open_by_pk.get(pk, 0):
             flags.append(FLAG_OPEN_SESSION)
+        # Effective rates: the member's own override when set,
+        # else the salon-wide rate (Mark, 2026-11-30).
+        commission_rate = (
+            member.payroll_commission_rate
+            if member is not None
+            and member.payroll_commission_rate is not None
+            else rates["commission_rate"])
+        fallback_rate = (
+            member.payroll_fallback_hourly_rate
+            if member is not None
+            and member.payroll_fallback_hourly_rate is not None
+            else rates["fallback_hourly_rate"])
         if basis == BASIS_COMMISSION:
-            pay = _money(revenue * rates["commission_rate"])
+            pay = _money(revenue * commission_rate)
         else:
             pay = _money(
-                Decimal(paid_work_minutes) * rates["fallback_hourly_rate"] / 60)
+                Decimal(paid_work_minutes) * fallback_rate / 60)
         rows.append(StaffPayrollReportRow(
             staff_member_id=pk, staff_name=names.get(pk, ""),
             daily_service_goal=_money(goal), days_worked=days,
@@ -258,6 +285,8 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
             actual_minutes=actual, unpaid_break_minutes=unpaid,
             paid_work_minutes=paid_work_minutes,
             paid_hours=_money(Decimal(paid_work_minutes) / 60),
+            commission_rate=commission_rate,
+            fallback_hourly_rate=fallback_rate,
             pay_amount=pay, flags=tuple(flags),
         ))
     return PayrollReport(

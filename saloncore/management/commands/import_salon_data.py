@@ -481,7 +481,9 @@ KNOWN_KEYS = {
                      "created_at"},
     "staff_members": {"id", "salon_id", "external_id", "display_name",
                       "staff_level_id", "online_bookable", "active",
-                      "pin", "email", "daily_service_goal"},
+                      "pin", "email", "daily_service_goal",
+                      "payroll_commission_rate",
+                      "payroll_fallback_hourly_rate"},
     "staff_services": {"id", "staff_member_id",
                        "staff_member_external_id", "service_id",
                        "service_external_id", "enabled"},
@@ -1786,7 +1788,14 @@ def _build_slice2_previews(data):
                             if m.staff_level_id is not None else None),
             "online_bookable": m.online_bookable, "active": m.active,
             "pin": m.pin, "email": m.email,
-            "daily_service_goal": str(m.daily_service_goal)}
+            "daily_service_goal": str(m.daily_service_goal),
+            "payroll_commission_rate": (
+                str(m.payroll_commission_rate)
+                if m.payroll_commission_rate is not None else None),
+            "payroll_fallback_hourly_rate": (
+                str(m.payroll_fallback_hourly_rate)
+                if m.payroll_fallback_hourly_rate is not None
+                else None)}
     for i, row in enumerate(data["staff_members"]):
         _preview_tally(previews["staff_members"], planned,
                        file_staff.get(str(row["id"])), {
@@ -1800,7 +1809,15 @@ def _build_slice2_previews(data):
                            "pin": row.get("pin", ""),
                            "email": row.get("email", ""),
                            "daily_service_goal": str(
-                               row.get("daily_service_goal", "300.00"))}, i)
+                               row.get("daily_service_goal", "300.00")),
+                           "payroll_commission_rate": (
+                               str(row["payroll_commission_rate"])
+                               if row.get("payroll_commission_rate")
+                               is not None else None),
+                           "payroll_fallback_hourly_rate": (
+                               str(row["payroll_fallback_hourly_rate"])
+                               if row.get("payroll_fallback_hourly_rate")
+                               is not None else None)}, i)
 
     db_cat = {c.pk: (c.salon.name, c.name)
               for c in ServiceCategory.objects.select_related("salon")}
@@ -2780,6 +2797,10 @@ class Command(BaseCommand):
                 "email": row.get("email", ""),
                 "daily_service_goal": row.get(
                     "daily_service_goal", "300.00"),
+                "payroll_commission_rate": row.get(
+                    "payroll_commission_rate"),
+                "payroll_fallback_hourly_rate": row.get(
+                    "payroll_fallback_hourly_rate"),
             }
             salon = _ref(salons, row["salon_id"], "salon")
             external_id = _norm_id(row.get("external_id")) or ""
