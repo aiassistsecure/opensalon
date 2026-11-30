@@ -1,4 +1,5 @@
 import copy
+from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
@@ -299,6 +300,18 @@ class Salon(models.Model):
     name = models.CharField(max_length=200)
     timezone = models.CharField(max_length=64, default="UTC")
     currency = models.CharField(max_length=3, default="USD")
+    # Goal-gated payroll configuration (see bookings.payroll_report):
+    # a stylist who meets their period service-revenue goal earns
+    # this fraction of their service revenue as commission; a
+    # stylist who misses it is paid the fallback hourly rate per
+    # paid tracked hour instead. Salon-level configuration, never
+    # constants in the pay calculation.
+    payroll_commission_rate = models.DecimalField(
+        max_digits=5, decimal_places=4, default=Decimal("0.4300")
+    )
+    payroll_fallback_hourly_rate = models.DecimalField(
+        max_digits=8, decimal_places=2, default=Decimal("15.00")
+    )
     tagline = models.CharField(max_length=200, blank=True, default="")
     logo_url = models.URLField(max_length=500, blank=True, default="")
     primary_color = models.CharField(

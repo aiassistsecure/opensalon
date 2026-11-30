@@ -42,6 +42,8 @@ class SalonProfileExportTests(TestCase):
         self.assertEqual(row, {
             "id": salon.pk, "name": "Mint Example",
             "timezone": "America/New_York", "currency": "EUR",
+            "payroll_commission_rate": "0.4300",
+            "payroll_fallback_hourly_rate": "15.00",
             "tagline": "Hair, honestly.",
             "logo_url": "https://example.com/logo.png",
             "primary_color": "#123456", "accent_color": "#abcdef",
