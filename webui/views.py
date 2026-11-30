@@ -39,7 +39,7 @@ from django.views.decorators.http import require_POST
 
 from bookings.availability import _tz
 from bookings.daybook import blocks_for_day as feed_blocks_for_day
-from bookings.daybook import sale_state_for as feed_sale_state_for
+from bookings.daybook import sale_state_from, sale_states_for_day
 from bookings.models import (
     Appointment, AppointmentNote, Break, TurnEntry, WaitlistEntry,
 )
@@ -473,12 +473,20 @@ def _day_book_context(request, *, light=False, kit=None):
                 appt_notes.setdefault(note.appointment_id, []).append(
                     {"id": note.pk, "body": note.body}
                 )
-            for appt in (
-                Appointment.objects.filter(client_id__in=client_ids)
-                .select_related("staff_member", "service")
-                .order_by("-start")
-            ):
-                history.setdefault(appt.client_id, []).append(appt)
+            # The rail shows a client's SIX most recent visits,
+            # so six per client is all the page may fetch: one
+            # bounded query per client on the day. The unbounded
+            # read this replaces dragged every past visit of
+            # every guest on the day into every page load — with
+            # the full imported history that was thousands of
+            # rows a load, and the day book froze under it.
+            for cid in client_ids:
+                for appt in (
+                    Appointment.objects.filter(client_id=cid)
+                    .select_related("staff_member", "service")
+                    .order_by("-start")[:6]
+                ):
+                    history.setdefault(cid, []).append(appt)
 
         def rail_payload(appt):
             visit = visits[appt.pk]
@@ -1452,6 +1460,11 @@ def day_book_apply(request):
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         return JsonResponse({"ok": False, "error": "bad payload"}, status=400)
     results = []
+    # Pack-entry facts for the batch's births, built once per
+    # (salon, day) and kept true as the drain proceeds: a batch
+    # of creates used to pay the entry builder's full set of
+    # scans per birth.
+    entry_facts = {}
     for index, op in enumerate(ops):
         result = {"i": index, "ok": False}
         try:
@@ -1468,11 +1481,44 @@ def day_book_apply(request):
                     result["error"] = error
                 else:
                     salon = created.staff_member.salon
+                    tz = _tz(salon)
+                    day = created.start.astimezone(tz).date()
+                    key = (salon.pk, day)
+                    facts = entry_facts.get(key)
+                    if facts is None or (
+                        created.client_id not in facts["client_ids"]
+                    ):
+                        covered = (
+                            facts["client_ids"] if facts else set()
+                        ) | {created.client_id}
+                        facts = entry_facts[key] = _day_entry_facts(
+                            salon, day, covered
+                        )
+                        facts["client_ids"] = covered
                     result["ok"] = True
                     result["id"] = created.pk
                     result["entry"] = _pack_entry_for(
-                        salon, created, _tz(salon)
+                        salon, created, tz, day_facts=facts
                     )
+                    # Keep the batch's facts true for the births
+                    # still to come: this row joins its day's
+                    # sibling groups (later visits chain off it),
+                    # and it is a prior appointment for every
+                    # later day the batch touches.
+                    group = facts["siblings"].setdefault(
+                        (created.client_id, created.staff_member_id), []
+                    )
+                    if all(a.pk != created.pk for a in group):
+                        group.append(created)
+                        group.sort(key=lambda a: (a.start, a.pk))
+                    for (other_salon, other_day), other in entry_facts.items():
+                        if other_salon != salon.pk or other_day == day:
+                            continue
+                        other_start = datetime.datetime.combine(
+                            other_day, datetime.time.min, tzinfo=tz
+                        )
+                        if created.start < other_start:
+                            other["prior_client_ids"].add(created.client_id)
                 results.append(result)
                 continue
             appt = Appointment.objects.select_related("staff_member").filter(
@@ -2600,7 +2646,48 @@ def _tile_entry(tile, tz, visit_of):
     }
 
 
-def _pack_entry_for(salon, appt, tz):
+def _day_entry_facts(salon, day, client_ids):
+    """The shared facts every pack entry for one day reads,
+    computed ONCE for the day's clients — never per appointment.
+
+    Three bounded passes: the day's till-state map (the same
+    map the day book's feed builds for its blocks), the set of
+    the day's clients who had any appointment before the day
+    (the first-visit flag, inverted), and the day's own
+    non-cancelled rows grouped by (client, stylist) for the
+    visit rule. The per-appointment shape this replaces ran
+    each of those scans again for every entry it built — a
+    batch drain of bookings, or a busy day described entry by
+    entry, paid the full set of table passes per appointment.
+    """
+    tz = _tz(salon)
+    day_start = datetime.datetime.combine(day, datetime.time.min, tzinfo=tz)
+    day_end = day_start + datetime.timedelta(days=1)
+    client_ids = set(client_ids)
+    prior_client_ids = set(
+        Appointment.objects.filter(
+            client_id__in=client_ids, start__lt=day_start
+        ).values_list("client_id", flat=True)
+    )
+    siblings = {}
+    for row in (
+        Appointment.objects.filter(
+            client_id__in=client_ids,
+            start__gte=day_start,
+            start__lt=day_end,
+        )
+        .exclude(status=Appointment.Status.CANCELLED)
+        .order_by("start", "pk")
+    ):
+        siblings.setdefault((row.client_id, row.staff_member_id), []).append(row)
+    return {
+        "sale_states": sale_states_for_day(salon, day, client_ids),
+        "prior_client_ids": prior_client_ids,
+        "siblings": siblings,
+    }
+
+
+def _pack_entry_for(salon, appt, tz, *, day_facts=None):
     """The pack entry for ONE appointment, built from the row
     itself — never from a whole day context.
 
@@ -2615,9 +2702,14 @@ def _pack_entry_for(salon, appt, tz):
     over the only appointments that can chain with this one
     (same client, same stylist, same day). The store-law test
     pins the result key-for-key against the pack's own entry
-    for the same appointment, so the two can never drift."""
+    for the same appointment, so the two can never drift.
+
+    ``day_facts`` lets a caller describing several of one
+    day's appointments (the apply drain answering for a batch
+    of births) hand down the day's shared facts from
+    :func:`_day_entry_facts`, computed once, instead of every
+    entry paying for its own scans."""
     day = appt.start.astimezone(tz).date()
-    day_start = datetime.datetime.combine(day, datetime.time.min, tzinfo=tz)
     prices, base_level_id = _price_lookup(salon)
     amount = _amount_for(appt, prices, base_level_id)
     client = appt.client
@@ -2626,19 +2718,20 @@ def _pack_entry_for(salon, appt, tz):
         if hasattr(client, "display_name")
         else f"{client.first_name} {client.last_name}".strip()
     )
-    is_new = not Appointment.objects.filter(
-        client_id=appt.client_id, start__lt=day_start
-    ).exists()
+    if day_facts is None:
+        day_facts = _day_entry_facts(salon, day, [appt.client_id])
+    is_new = appt.client_id not in day_facts["prior_client_ids"]
     siblings = list(
-        Appointment.objects.filter(
-            client_id=appt.client_id,
-            staff_member_id=appt.staff_member_id,
-            start__gte=day_start,
-            start__lt=day_start + datetime.timedelta(days=1),
+        day_facts["siblings"].get(
+            (appt.client_id, appt.staff_member_id), ()
         )
-        .exclude(status=Appointment.Status.CANCELLED)
-        .order_by("start", "pk")
     )
+    if all(a.pk != appt.pk for a in siblings):
+        # The caller's facts were gathered before this row was
+        # born (a batch still draining): the visit rule must
+        # see the appointment itself, in its sorted place.
+        siblings.append(appt)
+        siblings.sort(key=lambda a: (a.start, a.pk))
     mini_tiles = [
         {
             "appointment_id": a.pk,
@@ -2666,7 +2759,7 @@ def _pack_entry_for(salon, appt, tz):
         "start_min": start.hour * 60 + start.minute,
         "end_min": end.hour * 60 + end.minute,
         "status": appt.status,
-        "sale_state": feed_sale_state_for(salon, appt),
+        "sale_state": sale_state_from(day_facts["sale_states"], appt),
         "amount": str(amount) if amount is not None else None,
         "price_label": _price_label(amount) if amount is not None else "",
         "time_label": (
@@ -2677,18 +2770,24 @@ def _pack_entry_for(salon, appt, tz):
 
 
 def day_book_pack(request):
-    """The hot range as ONE packed asset for the client.
+    """ONE day as a packed asset for the client.
 
-    The founder's shape: the client holds the week in memory and
-    reacts eagerly — to touch, to keys, to other desks — without
-    asking the server per gesture. So the range travels as a
-    single pack (appointments as data, minutes-from-midnight in
-    salon time, prices resolved through the same lookup the day
-    book renders with), versioned by a stamp. A poll carrying the
-    current stamp gets a one-line "unchanged" answer; anything
-    else gets the fresh pack. The pack is a mirror: it can always
-    be thrown away and re-fetched, because nedbv2 behind the
-    server stays the only durable truth.
+    Mark's ruling, 2026-11-30, replacing the week shape below:
+    load one day per load, paginate by date everywhere, never
+    load anything the page does not need — the week view is
+    not important, the day must work. The pack used to carry
+    the whole week (the client held it in memory and reacted
+    eagerly, Monday to Sunday built on every load); with the
+    full Mint history imported, building seven day contexts
+    per load — seven rounds of day scans over the appointments,
+    sales and items tables on a scan-priced store — froze the
+    day book on the workstation. The pack now carries exactly
+    the requested date under the same response shape (``days``
+    holds the single day; the stamp/version contract is
+    unchanged), and day navigation refetches per day, which is
+    the ruling. The pack is a mirror: it can always be thrown
+    away and re-fetched, because nedbv2 behind the server
+    stays the only durable truth.
     """
     salon = _first_salon()
     if salon is None:
@@ -2699,11 +2798,8 @@ def day_book_pack(request):
     except ValueError:
         anchor = timezone.now().astimezone(tz).date()
     monday = anchor - datetime.timedelta(days=anchor.weekday())
-    week = [monday + datetime.timedelta(days=i) for i in range(7)]
-    range_start = datetime.datetime.combine(week[0], datetime.time.min, tzinfo=tz)
-    range_end = datetime.datetime.combine(
-        week[-1] + datetime.timedelta(days=1), datetime.time.min, tzinfo=tz
-    )
+    range_start = datetime.datetime.combine(anchor, datetime.time.min, tzinfo=tz)
+    range_end = range_start + datetime.timedelta(days=1)
     # The kit's members are fetched first: filtering the range
     # by their ids (a narrow column predicate) instead of by
     # staff_member__salon (a join) is the difference between a
@@ -2721,128 +2817,101 @@ def day_book_pack(request):
     ).exclude(status=Appointment.Status.CANCELLED)
     # One aggregate pass answers the stamp: how many rows the
     # pack would carry, and the freshest write among them. A
-    # write outside the visible week cannot change this pack,
+    # write outside the packed day cannot change this pack,
     # so it no longer invalidates it either.
     stats = in_range.aggregate(n=Count("id"), m=Max("updated_at"))
     version = f"{stats['n']}:{(stats['m'].isoformat() if stats['m'] else '')}"
     if request.GET.get("stamp") and request.GET.get("stamp") == version:
         return JsonResponse({"changed": False, "version": version})
-    # Pack v2: every day's entries are lifted from the day book's
-    # own context builder, so the pack can never disagree with the
-    # page about a block, a price, or a visit — same function, same
-    # numbers. The anchor day additionally carries its rendered
-    # ribbon/intel/agenda facts, which lets the client reconcile
-    # in place (update what changed, touch nothing else) instead
-    # of rebuilding the page: the sturdy-composition contract.
+    # Pack v2: the day's entries are lifted from the day book's
+    # own context builder, so the pack can never disagree with
+    # the page about a block, a price, or a visit — same
+    # function, same numbers. The day additionally carries its
+    # rendered ribbon/intel/agenda facts, which lets the client
+    # reconcile in place (update what changed, touch nothing
+    # else) instead of rebuilding the page: the
+    # sturdy-composition contract.
     import types
 
-    # The week's rows are fetched ONCE, with their joins, and
-    # handed to each day: seven contexts used to mean seven
-    # scans of the appointments table (plus seven of everything
-    # else). Shared kit — members, prices, and one aggregate
-    # pass over the week's clients — is computed here, once.
-    week_appts = list(
+    # The day's rows are fetched ONCE, with their joins, and
+    # handed to the context as kit — members, prices, and one
+    # aggregate pass over the day's clients are computed here,
+    # once. The context's own per-day reads (the day's
+    # overrides and breaks) stay bounded to this one day.
+    day_appts = list(
         in_range.select_related(
             "client", "staff_member", "staff_member__staff_level",
             "service", "service__category"
         ).order_by("start")
     )
-    client_ids = {row.pk: row.client_id for row in week_appts}
-    week_client_ids = {row.client_id for row in week_appts}
+    client_ids = {row.pk: row.client_id for row in day_appts}
+    day_client_ids = {row.client_id for row in day_appts}
     aggregates = (
         {
             row["client_id"]: row
-            for row in Appointment.objects.filter(client_id__in=week_client_ids)
+            for row in Appointment.objects.filter(client_id__in=day_client_ids)
             .values("client_id")
             .annotate(n=Count("id"), first=Min("start"))
         }
-        if week_client_ids
+        if day_client_ids
         else {}
     )
-    week_overrides = {}
-    for o in ShiftOverride.objects.filter(
-        staff_member__in=members, date__gte=week[0], date__lte=week[-1]
-    ):
-        week_overrides.setdefault(o.date, {})[o.staff_member_id] = o
-    week_breaks = list(
-        Break.objects.filter(
-            staff_member__in=members, start__lt=range_end, end__gt=range_start
-        )
-    )
-    kit_base = {
+    kit = {
         "members": members,
         "prices": _price_lookup(salon),
         "aggregates": aggregates,
-        # Shared facts the per-day contexts used to re-query
-        # seven times each: the salon itself, its categories,
-        # the week's overrides and breaks. On a scan-priced
-        # store every repeated round trip is real seconds.
         "salon": salon,
         "categories": list(
             ServiceCategory.objects.filter(salon=salon, active=True).order_by(
                 "sort_order", "name"
             )
         ),
-        "overrides": week_overrides,
-        "breaks_week": week_breaks,
+        "day_appts": day_appts,
     }
-    days = {}
-    anchor_extra = {}
-    for day in week:
-        day_lo = datetime.datetime.combine(day, datetime.time.min, tzinfo=tz)
-        day_hi = day_lo + datetime.timedelta(days=1)
-        kit = dict(
-            kit_base,
-            day_appts=[
-                a for a in week_appts if a.start < day_hi and a.end > day_lo
-            ],
-        )
-        ctx = _day_book_context(
-            types.SimpleNamespace(GET={"date": day.isoformat()}),
-            light=(day != anchor),
-            kit=kit,
-        )
-        tiles = []
-        for col in ctx["staff_columns"]:
-            for tile in col["blocks"]:
-                tile["_staff_id"] = col["member"].pk
-                tiles.append(tile)
-        tiles.sort(key=lambda t: (t["_start"], t["appointment_id"]))
-        visit_of = _visit_keys(tiles, client_ids)
-        entries = [_tile_entry(tile, tz, visit_of) for tile in tiles]
-        days[day.isoformat()] = entries
-        if day == anchor:
-            overview, intel, kpi = ctx["overview"], ctx["intel"], ctx["kpi"]
-            anchor_extra = {
-                "ribbon": {
-                    "revenue_label": overview["revenue_label"],
-                    "unpriced": overview["unpriced"],
-                    "appointments": overview["appointments"],
-                    "visits": overview["visits"],
-                    "utilization": overview["utilization"],
-                    "avg_ticket_label": kpi["avg_ticket_label"],
-                    "new_clients": kpi["new_clients"],
-                },
-                "intel": {
-                    "completed": intel["completed"],
-                    "remaining": intel["remaining"],
-                    "top_label": intel["top_label"],
-                    "next_label": intel["next_label"],
-                    "next_sub": intel["next_sub"],
-                },
-                "agenda": ctx["agenda"],
-                "agenda_now_index": ctx["agenda_now_index"],
-                "now_label": ctx["now_label"],
-                "columns": [
-                    {
-                        "member": col["member"].pk,
-                        "visits_count": col["visits_count"],
-                        "day_total_label": col["day_total_label"],
-                        "on_duty": col["on_duty"],
-                    }
-                    for col in ctx["staff_columns"]
-                ],
+    ctx = _day_book_context(
+        types.SimpleNamespace(GET={"date": anchor.isoformat()}),
+        kit=kit,
+    )
+    tiles = []
+    for col in ctx["staff_columns"]:
+        for tile in col["blocks"]:
+            tile["_staff_id"] = col["member"].pk
+            tiles.append(tile)
+    tiles.sort(key=lambda t: (t["_start"], t["appointment_id"]))
+    visit_of = _visit_keys(tiles, client_ids)
+    entries = [_tile_entry(tile, tz, visit_of) for tile in tiles]
+    days = {anchor.isoformat(): entries}
+    overview, intel, kpi = ctx["overview"], ctx["intel"], ctx["kpi"]
+    anchor_extra = {
+        "ribbon": {
+            "revenue_label": overview["revenue_label"],
+            "unpriced": overview["unpriced"],
+            "appointments": overview["appointments"],
+            "visits": overview["visits"],
+            "utilization": overview["utilization"],
+            "avg_ticket_label": kpi["avg_ticket_label"],
+            "new_clients": kpi["new_clients"],
+        },
+        "intel": {
+            "completed": intel["completed"],
+            "remaining": intel["remaining"],
+            "top_label": intel["top_label"],
+            "next_label": intel["next_label"],
+            "next_sub": intel["next_sub"],
+        },
+        "agenda": ctx["agenda"],
+        "agenda_now_index": ctx["agenda_now_index"],
+        "now_label": ctx["now_label"],
+        "columns": [
+            {
+                "member": col["member"].pk,
+                "visits_count": col["visits_count"],
+                "day_total_label": col["day_total_label"],
+                "on_duty": col["on_duty"],
             }
+            for col in ctx["staff_columns"]
+        ],
+    }
     staff = [
         {
             "id": m.pk,
