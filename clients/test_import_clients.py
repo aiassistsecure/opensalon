@@ -133,6 +133,66 @@ class ImportClientsTests(TestCase):
         self.assertEqual(
             Client.objects.filter(salon__name="Other Salon").count(), 2)
 
+class ImportClientsPhorestStringNotesTests(TestCase):
+    """A Phorest record carries ``notes`` as one plain string (the
+    client's consultation/formula notes), not the export shape's
+    list of dicts. The string imports as a single ClientNote."""
+
+    def run_import(self, payload, **kwargs):
+        out = io.StringIO()
+        call_command("import_clients", _write(payload), stdout=out,
+                     **kwargs)
+        return out.getvalue()
+
+    @staticmethod
+    def _summary(out):
+        line = [ln for ln in out.splitlines()
+                if ln.startswith("IMPORT_SUMMARY ")][0]
+        return json.loads(line[len("IMPORT_SUMMARY "):])
+
+    def test_phorest_string_note_imports_as_one_client_note(self):
+        body = ("8/21/25- Client has been using box dye for her "
+                "dark hair. Formula: 6N + 20 vol.")
+        out = self.run_import(payload=[{
+            "clientId": "cli-note-1", "firstName": "Note",
+            "lastName": "Holder", "mobile": "555-0300",
+            "notes": body,
+        }])
+        summary = self._summary(out)
+        self.assertEqual(summary["notes_created"], 1)
+        self.assertEqual(summary["notes_skipped"], 0)
+        note = ClientNote.objects.get()
+        self.assertEqual(note.body, body)
+        self.assertEqual(note.author_name, "")
+        self.assertEqual(note.client.external_id, "cli-note-1")
+
+    def test_phorest_string_note_rerun_creates_no_duplicate(self):
+        payload = [{
+            "clientId": "cli-note-2", "firstName": "Again",
+            "lastName": "Runner", "mobile": "555-0301",
+            "notes": "Allergic to ammonia colour.",
+        }]
+        self.run_import(payload=payload)
+        out = self.run_import(payload=payload)
+        summary = self._summary(out)
+        self.assertEqual(summary["notes_created"], 0)
+        self.assertEqual(summary["notes_skipped"], 1)
+        self.assertEqual(ClientNote.objects.count(), 1)
+
+    def test_empty_and_whitespace_string_notes_create_nothing(self):
+        out = self.run_import(payload=[
+            {"clientId": "cli-note-3", "firstName": "Empty",
+             "lastName": "String", "notes": ""},
+            {"clientId": "cli-note-4", "firstName": "Blank",
+             "lastName": "String", "notes": "  \n "},
+        ])
+        summary = self._summary(out)
+        self.assertEqual(summary["notes_created"], 0)
+        # Counted as skipped, exactly like blank-body list notes.
+        self.assertEqual(summary["notes_skipped"], 2)
+        self.assertEqual(ClientNote.objects.count(), 0)
+
+
 class ImportClientsNaiveDatetimeTests(TestCase):
     """TF-7a: naive note datetimes are made aware in the salon zone
     and counted; unparseable ones are counted as dropped."""
