@@ -247,20 +247,95 @@ def _note_dicts(raw_notes):
     return []
 
 
-def _import_notes(salon, notes_by_external_id, stats):
+def _flush_notes(pending):
+    """Write pending ClientNotes in chunked bulk inserts.
+
+    ``pending`` is a list of ``(ClientNote, parsed_created_at)``
+    pairs. After each chunk lands, a note whose source carried a
+    parseable ``created_at`` gets it applied with the same per-note
+    queryset ``update()`` the old per-row path used —
+    ``auto_now_add`` cannot be assigned at insert time, so the
+    stored result is identical, just written in bulk.
+
+    Falls back to per-row ``get_or_create`` if the backend refuses
+    a bulk insert, so a backend that cannot take multi-row inserts
+    still imports correctly, just slower. The fallback is
+    idempotent, so a chunk that partially applied before failing
+    still heals.
+    """
+    for start in range(0, len(pending), 200):
+        chunk = pending[start:start + 200]
+        try:
+            ClientNote.objects.bulk_create(
+                [note for note, _ in chunk], batch_size=200)
+        except Exception:
+            for note, parsed in chunk:
+                created, was_created = ClientNote.objects.get_or_create(
+                    client=note.client, body=note.body,
+                    author_name=note.author_name)
+                if was_created and parsed is not None:
+                    ClientNote.objects.filter(pk=created.pk).update(
+                        created_at=parsed)
+            continue
+        for note, parsed in chunk:
+            if parsed is None:
+                continue
+            if note.pk is None:
+                # The backend did not return ids from the bulk
+                # insert. The (client, body, author_name) triple
+                # identifies the row just written: it was absent
+                # from the preload and deduped in memory, so exactly
+                # one stored note carries it.
+                note.pk = ClientNote.objects.filter(
+                    client=note.client, body=note.body,
+                    author_name=note.author_name).values_list(
+                        "pk", flat=True).first()
+            if note.pk is not None:
+                ClientNote.objects.filter(pk=note.pk).update(
+                    created_at=parsed)
+
+
+def _import_notes(salon, notes_by_external_id, stats, out=None):
     """Create ClientNotes for imported records, idempotently.
 
     Match rule: (client, body, author_name) — see module docstring.
+
+    The salon's clients and their existing notes are preloaded ONCE
+    (one query each) and matched in memory. The per-client
+    ``filter(...).first()`` + ``client.notes.all()`` this replaced
+    paid a full scan per note-carrying client on the embedded NEDB
+    backend, which made the notes pass crawl — 92 of ~1,447 notes
+    in ten minutes on the pilot workstation, with no progress
+    output, so the import looked hung.
     """
+    if not notes_by_external_id:
+        return
+    clients = {
+        client.external_id: client
+        for client in Client.objects.filter(salon=salon)
+        .exclude(external_id="")
+    }
+    existing_by_client = {}
+    if clients:
+        for row in ClientNote.objects.filter(
+                client__in=list(clients.values())).values(
+                    "client_id", "body", "author_name"):
+            existing_by_client.setdefault(row["client_id"], set()).add(
+                (row["body"], row["author_name"]))
+    total = len(notes_by_external_id)
+    processed = 0
+    pending = []
     for external_id, notes in notes_by_external_id.items():
+        processed += 1
+        if out is not None and total >= 1000 and processed % 250 == 0:
+            out.write(f"  ... {processed} / {total} notes processed")
         if not notes:
             continue
-        client = Client.objects.filter(
-            salon=salon, external_id=external_id).first()
+        client = clients.get(external_id)
         if client is None:
             stats["notes_skipped"] += len(notes)
             continue
-        existing = {(n.body, n.author_name) for n in client.notes.all()}
+        existing = existing_by_client.setdefault(client.pk, set())
         for note in notes:
             if not isinstance(note, dict):
                 stats["notes_skipped"] += 1
@@ -274,15 +349,13 @@ def _import_notes(salon, notes_by_external_id, stats):
             if (body, author) in existing:
                 stats["notes_skipped"] += 1
                 continue
-            created = ClientNote.objects.create(
-                client=client, body=body, author_name=author)
             parsed = _parse_dt(note.get("created_at"), salon=salon,
                                stats=stats)
-            if parsed is not None:
-                ClientNote.objects.filter(pk=created.pk).update(
-                    created_at=parsed)
+            pending.append((ClientNote(
+                client=client, body=body, author_name=author), parsed))
             existing.add((body, author))
             stats["notes_created"] += 1
+    _flush_notes(pending)
 
 
 def _load_json(path):
@@ -771,7 +844,8 @@ class Command(BaseCommand):
             if batch:
                 _flush_clients(batch)
                 batch.clear()
-            _import_notes(salon, notes_by_external_id, stats)
+            _import_notes(salon, notes_by_external_id, stats,
+                          out=self.stdout)
 
         self.stdout.write(
             "Imported clients for {salon}: {created} created, "
