@@ -41,11 +41,11 @@ class TenderMixTests(TestCase):
         self.assertEqual(
             result.by_method,
             {"cash": Decimal("100.00"), "external": Decimal("50.00"),
-             "godaddy": Decimal("0.00")})
+             "godaddy": Decimal("0.00"), "deposit": Decimal("0.00")})
         self.assertEqual(
             result.shares,
             {"cash": Decimal("66.67"), "external": Decimal("33.33"),
-             "godaddy": Decimal("0.00")})
+             "godaddy": Decimal("0.00"), "deposit": Decimal("0.00")})
         self.assertEqual(
             sum(result.shares.values()), Decimal("100.00"))
         entry = result["cash"]
@@ -54,7 +54,7 @@ class TenderMixTests(TestCase):
         self.assertEqual(entry.share_percent, Decimal("66.67"))
         self.assertEqual(
             [e.method for e in result.entries],
-            ["cash", "external", "godaddy"])
+            ["cash", "external", "godaddy", "deposit"])
 
     def test_non_completed_and_voided_excluded(self):
         self._pay(self.salon, "cash", "80.00")
@@ -76,9 +76,11 @@ class TenderMixTests(TestCase):
         self.assertEqual(
             result.by_method,
             {"cash": Decimal("0.00"), "external": Decimal("0.00"),
-             "godaddy": Decimal("0.00")})
+             "godaddy": Decimal("0.00"), "deposit": Decimal("0.00")})
         self.assertEqual(
-            result.shares, {"cash": None, "external": None, "godaddy": None})
+            result.shares,
+            {"cash": None, "external": None, "godaddy": None,
+             "deposit": None})
         for entry in result.entries:
             self.assertIsNone(entry.share_percent)
 

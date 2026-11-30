@@ -15,7 +15,11 @@ So the tender runs in two phases:
    exact same amount whose pending timestamp precedes the charge
    (within the match window), and settles that ticket with the
    real GoDaddy transaction id — the same settlement tail every
-   other tender uses (``checkout.sales.finalize_sale``).
+   other tender uses (``checkout.sales.finalize_sale``). A ticket
+   whose total is partly covered by held deposits awaits only
+   the amount still due; its deposit reservations
+   (:mod:`checkout.deposits`) settle in the same pass, before
+   the receipt is built.
 
 Every completed charge the API reports is written to the
 ``GoDaddyTransaction`` ledger exactly once, matched or not. A
@@ -40,6 +44,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.db import transaction
 
+from .deposits import settle_deposit_applications
 from .models import GoDaddyTransaction, Payment, Sale
 from .payments import GoDaddyProvider
 from .sales import finalize_sale
@@ -188,7 +193,7 @@ class GoDaddyClient:
         return found
 
 
-def begin_godaddy_payment(sale):
+def begin_godaddy_payment(sale, amount=None):
     """Put an open ``sale`` into the awaiting-GoDaddy state.
 
     Records a ``PENDING`` GoDaddy payment for the sale's exact
@@ -198,6 +203,14 @@ def begin_godaddy_payment(sale):
     Raises ``ValueError`` for a sale that cannot be paid this way
     (not open, empty, non-positive total, or already awaiting a
     GoDaddy payment).
+
+    ``amount`` overrides the charge when part of the total is
+    already covered another way — a held deposit reserved against
+    the sale (see :mod:`checkout.deposits`): the desk keys in
+    only what is still due, the reconciler matches that exact
+    amount, and the deposit applications settle alongside the
+    charge in :func:`reconcile_godaddy`. The amount must be
+    positive and no more than the sale's total.
     """
     if sale is None:
         raise ValueError("a sale is required")
@@ -210,15 +223,24 @@ def begin_godaddy_payment(sale):
         raise ValueError(
             "cannot start a GoDaddy payment for a non-positive total"
         )
+    if amount is None:
+        amount = total
+    amount = Decimal(amount)
+    if amount <= 0:
+        raise ValueError(
+            "cannot start a GoDaddy payment for a non-positive amount"
+        )
+    if amount > total:
+        raise ValueError("a GoDaddy payment cannot exceed the sale total")
     if sale.payments.filter(
         method=Payment.Method.GODADDY, status=Payment.Status.PENDING
     ).exists():
         raise ValueError("sale already has a GoDaddy payment awaiting confirmation")
-    result = GoDaddyProvider().charge(total, reference=f"sale-{sale.pk}")
+    result = GoDaddyProvider().charge(amount, reference=f"sale-{sale.pk}")
     return Payment.objects.create(
         sale=sale,
         method=Payment.Method.GODADDY,
-        amount=total,
+        amount=amount,
         status=result.status,
         provider_reference=result.reference or "",
     )
@@ -301,6 +323,11 @@ def reconcile_godaddy(salon, client=None, window=None):
             match.save(update_fields=["status", "provider_reference", "updated_at"])
             ledger.payment = match
             ledger.save(update_fields=["payment"])
+            # Deposits reserved against this ticket apply in the
+            # same settlement, before the receipt is built, so the
+            # ticket's payment story carries them alongside the
+            # GoDaddy charge that settled the remainder.
+            settle_deposit_applications(match.sale)
             finalize_sale(match.sale)
         pending.remove(match)
         report.matched.append((match, ledger))

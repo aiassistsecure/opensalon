@@ -194,6 +194,7 @@ class Payment(models.Model):
         CASH = "cash", "Cash"
         EXTERNAL = "external", "External tender"
         GODADDY = "godaddy", "GoDaddy"
+        DEPOSIT = "deposit", "Deposit"
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
@@ -610,3 +611,188 @@ class DepositPolicy(StrictConstraints):
             )
             return min(due, total)
         return total  # full prepayment
+
+
+class Deposit(StrictConstraints):
+    """Money a salon already holds toward a future appointment.
+
+    A deposit is a prepayment: taken before the visit (at online
+    booking, say), held against one appointment for one client,
+    and applied when that visit is checked out. Where
+    :class:`DepositPolicy` is the arithmetic of what a booking
+    owes, this is the record of what was actually taken — how
+    much, when, and under what external reference the taking
+    system knew the payment by. One taking transaction can hold
+    deposits toward several appointments at once (a guest books
+    two visits in one online checkout), so the reference names
+    the taking transaction, and the import idempotency key is
+    the reference together with the appointment.
+
+    The amount still available is never a stored counter: it is
+    computed from the deposit's applications
+    (:class:`DepositApplication`), the same ledger pattern as
+    :class:`GiftCard`'s balance, so no stale write can spend a
+    deposit twice. ``status`` is the derived headline — held
+    until the settled applications reach the full amount, then
+    applied — refreshed by the writers in
+    :mod:`checkout.deposits` whenever an application settles.
+    """
+
+    class Status(models.TextChoices):
+        HELD = "held", "Held"
+        APPLIED = "applied", "Applied"
+
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="deposits"
+    )
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="deposits"
+    )
+    appointment = models.ForeignKey(
+        "bookings.Appointment",
+        on_delete=models.CASCADE,
+        related_name="deposits",
+    )
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.HELD
+    )
+    external_reference = models.CharField(
+        max_length=200, blank=True, default=""
+    )
+    description = models.CharField(max_length=200, blank=True, default="")
+    purchased_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["purchased_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["salon", "external_reference", "appointment"],
+                condition=models.Q(external_reference__gt=""),
+                name="deposit_reference_unique_per_appointment",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="deposit_amount_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"Deposit #{self.pk} — {self.amount} toward "
+            f"appointment #{self.appointment_id} ({self.status})"
+        )
+
+    def settled_amount(self):
+        """Amount actually applied to a settled sale so far."""
+        if self.pk is None:
+            return Decimal("0.00")
+        return sum(
+            (
+                application.amount
+                for application in self.applications.filter(
+                    status=DepositApplication.Status.COMPLETED
+                )
+            ),
+            Decimal("0.00"),
+        )
+
+    def reserved_amount(self):
+        """Amount spoken for by a still-open sale's reservation.
+
+        A pending application reserves its deposit only while
+        its sale is open: once the sale settles the application
+        completes (and counts as settled instead), and a sale
+        that is voided or deleted releases its reservation.
+        """
+        if self.pk is None:
+            return Decimal("0.00")
+        return sum(
+            (
+                application.amount
+                for application in self.applications.filter(
+                    status=DepositApplication.Status.PENDING,
+                    sale__status=Sale.Status.OPEN,
+                )
+            ),
+            Decimal("0.00"),
+        )
+
+    def available_amount(self):
+        """Amount a checkout can still apply: taken, minus
+        settled, minus reserved by an open sale."""
+        return self.amount - self.settled_amount() - self.reserved_amount()
+
+    def refresh_status(self):
+        """Re-derive ``status`` from the settled applications."""
+        target = (
+            self.Status.APPLIED
+            if self.settled_amount() >= self.amount
+            else self.Status.HELD
+        )
+        if self.status != target:
+            self.status = target
+            self.save(update_fields=["status"])
+        return self
+
+
+class DepositApplication(StrictConstraints):
+    """One application of a held deposit toward a sale, append-only.
+
+    The ledger row is the deposit's spending record: which sale
+    the money settled, how much of the deposit it took, and the
+    :class:`Payment` (tender ``deposit``) that carries it in the
+    sale's payment story. It mirrors that payment's own two-phase
+    life for a deferred tender — born ``pending`` when an open
+    sale that will settle later (a GoDaddy ticket awaiting its
+    charge) reserves the deposit, ``completed`` when the money
+    is actually applied; an immediate tender's applications are
+    born completed. The deposit's settled / reserved / available
+    amounts are computed from these rows, so this ledger is the
+    one source of truth for whether a deposit can still be spent.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        COMPLETED = "completed", "Completed"
+
+    deposit = models.ForeignKey(
+        Deposit, on_delete=models.CASCADE, related_name="applications"
+    )
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deposit_applications",
+    )
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="deposit_applications",
+    )
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.COMPLETED,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0),
+                name="depositapplication_amount_positive",
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"Deposit #{self.deposit_id} application — {self.amount} "
+            f"({self.status})"
+        )

@@ -402,6 +402,12 @@ def _day_book_context(request, *, light=False, kit=None):
             for c in feed_blocks_for_day(salon, day, appointments=day_appts)
         }
         appt_by_id = {a.pk: a for a in day_appts}
+        # Held deposits for the day's appointments, one pass:
+        # money already taken toward these visits, so a card can
+        # show what a guest has on file before the till opens.
+        from checkout.deposits import available_by_appointment
+
+        deposit_by_appt = available_by_appointment(day_appts)
 
         def amount_for(appt):
             return _amount_for(appt, prices, base_level_id)
@@ -492,6 +498,13 @@ def _day_book_context(request, *, light=False, kit=None):
                     }
                 )
             client = appt.client
+            visit_deposit = sum(
+                (
+                    deposit_by_appt.get(item.pk, Decimal("0"))
+                    for item in visit
+                ),
+                Decimal("0"),
+            )
             return {
                 "id": appt.pk,
                 "time_label": (
@@ -521,6 +534,15 @@ def _day_book_context(request, *, light=False, kit=None):
                 "stack": stack,
                 "stack_total_label": _duration_label(stack_minutes),
                 "stack_price_label": _price_label(stack_total) if stack_total else "",
+                "deposit_held": str(visit_deposit) if visit_deposit else "",
+                "deposit_held_label": (
+                    _price_label(visit_deposit) if visit_deposit else ""
+                ),
+                "due_after_deposit_label": (
+                    _price_label(max(stack_total - visit_deposit, Decimal("0")))
+                    if stack_total
+                    else ""
+                ),
                 "stylist_name": appt.staff_member.display_name,
                 "stylist_initials": _initials(appt.staff_member.display_name),
                 "stylist_level": appt.staff_member.staff_level.name
@@ -1468,8 +1490,22 @@ def _do_checkout(appt, payload):
     receipt issues, no appointment completes until the
     reconciler matches the charge GoDaddy reports and settles
     the ticket with the real transaction id.
+
+    Held deposits on the visit are value already paid
+    (:mod:`checkout.deposits`): they settle as their own
+    ``deposit`` tender, and only what is still due is charged —
+    or, for GoDaddy, keyed in — through the chosen tender. On
+    the deferred route the deposits reserve against the ticket
+    and apply when its charge lands; deposits covering the
+    visit in full settle the sale on the spot, with no charge
+    and no ticket at all.
     """
     from catalog.models import Product, StockMovement
+    from checkout.deposits import (
+        apply_deposits,
+        held_total,
+        reserve_deposits,
+    )
     from checkout.godaddy import begin_godaddy_payment
     from checkout.models import Payment, Sale, SaleItem
     from checkout.payments import CashProvider, ExternalTenderProvider
@@ -1533,25 +1569,37 @@ def _do_checkout(appt, payload):
             unit_price=product.price,
             quantity=qty,
         )
-    if method == "godaddy":
+    # Deposits settle first: the amount still due is the total
+    # less what the visit already has on file.
+    deposit_applied = min(held_total(visit), sale.total)
+    due = sale.total - deposit_applied
+    if method == "godaddy" and due > 0:
         try:
-            pending = begin_godaddy_payment(sale)
+            pending = begin_godaddy_payment(sale, amount=due)
         except ValueError as exc:
             sale.delete()
             return str(exc), None, None
+        if deposit_applied > 0:
+            # The ticket awaits only the remainder; the deposits
+            # reserve against it and settle with its charge.
+            reserve_deposits(sale, visit, deposit_applied)
         return None, sale, pending
-    provider_cls, method_enum = providers[method]
-    result = provider_cls().charge(sale.total, reference=f"sale-{sale.pk}")
-    if not result.success:
-        sale.delete()
-        return "tender failed", None, None
-    Payment.objects.create(
-        sale=sale,
-        method=method_enum,
-        amount=sale.total,
-        status=result.status,
-        provider_reference=result.reference,
-    )
+    if due > 0:
+        provider_cls, method_enum = providers[method]
+        result = provider_cls().charge(due, reference=f"sale-{sale.pk}")
+        if not result.success:
+            sale.delete()
+            return "tender failed", None, None
+    if deposit_applied > 0:
+        apply_deposits(sale, visit, deposit_applied)
+    if due > 0:
+        Payment.objects.create(
+            sale=sale,
+            method=method_enum,
+            amount=due,
+            status=result.status,
+            provider_reference=result.reference,
+        )
     sale.status = Sale.Status.COMPLETED
     sale.completed_at = timezone.now()
     sale.save(update_fields=["status", "completed_at"])
@@ -1593,11 +1641,16 @@ def day_book_checkout(request):
     error, sale, pending = _do_checkout(appt, payload)
     if error:
         return JsonResponse({"ok": False, "error": error}, status=400)
+    from checkout.deposits import deposit_amounts_for_sale
+
+    applied, reserved = deposit_amounts_for_sale(sale)
     if pending is not None:
         # Awaiting GoDaddy: the ticket is recorded, the charge is
         # not. The answer carries the exact amount the desk keys
-        # into the GoDaddy Commerce app for Tap to Pay; the ticket
-        # settles itself when the reconciler matches the charge.
+        # into the GoDaddy Commerce app for Tap to Pay — what is
+        # still due after the visit's held deposits, which settle
+        # with the charge; the ticket settles itself when the
+        # reconciler matches the charge.
         return JsonResponse(
             {
                 "ok": True,
@@ -1606,17 +1659,30 @@ def day_book_checkout(request):
                 "total_label": _price_label(sale.total),
                 "pending": True,
                 "tender": "godaddy",
-                "key_in_amount": _price_label(sale.total),
+                "key_in_amount": _price_label(pending.amount),
+                "amount_due": str(pending.amount),
+                "amount_due_label": _price_label(pending.amount),
+                "deposit_held": str(reserved),
+                "deposit_held_label": (
+                    _price_label(reserved) if reserved else ""
+                ),
                 "client_email": sale.client.email if sale.client_id else "",
             }
         )
     receipt = getattr(sale, "receipt", None)
+    amount_due = sale.total - applied
     return JsonResponse(
         {
             "ok": True,
             "sale_id": sale.pk,
             "total": str(sale.total),
             "total_label": _price_label(sale.total),
+            "deposit_applied": str(applied),
+            "deposit_applied_label": (
+                _price_label(applied) if applied else ""
+            ),
+            "amount_due": str(amount_due),
+            "amount_due_label": _price_label(amount_due),
             "receipt_text": render_receipt_text(receipt) if receipt else "",
             "client_email": sale.client.email if sale.client_id else "",
         }
