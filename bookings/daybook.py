@@ -142,13 +142,22 @@ def _sale_states(salon, day_start, day_end, client_ids):
     appointment whose service is gone from the book still names
     its service by snapshot. The checkout import is lazy:
     checkout sits above bookings in the layering.
+
+    The read is two bounded passes, never a per-sale walk: the
+    day's sales in one query, then their SERVICE lines in one
+    query keyed by those sale ids. A prefetch of the sales'
+    items used to stand here; on a scan-priced store the
+    prefetch sweeps the items table for every kind of line,
+    products included, when only service lines can speak for a
+    visit — the day's items pass now asks for exactly the rows
+    the map reads.
     """
     from checkout.models import Sale, SaleItem
 
     states = {}
     if not client_ids:
         return states
-    sales = (
+    sales = list(
         Sale.objects.filter(
             salon=salon,
             client_id__in=client_ids,
@@ -156,25 +165,29 @@ def _sale_states(salon, day_start, day_end, client_ids):
             created_at__lt=day_end,
         )
         .exclude(status=Sale.Status.VOIDED)
-        .prefetch_related("items")
+        .values("id", "client_id", "status")
     )
-    for sale in sales:
+    if not sales:
+        return states
+    sale_by_id = {row["id"]: row for row in sales}
+    items = SaleItem.objects.filter(
+        sale_id__in=sale_by_id, kind=SaleItem.Kind.SERVICE
+    ).values("sale_id", "service_id", "description")
+    for item in items:
+        sale = sale_by_id[item["sale_id"]]
         state = (
-            "finalized" if sale.status == Sale.Status.COMPLETED else "open"
+            "finalized" if sale["status"] == Sale.Status.COMPLETED else "open"
         )
-        for item in sale.items.all():
-            if item.kind != SaleItem.Kind.SERVICE:
-                continue
-            keys = []
-            if item.service_id is not None:
-                keys.append((sale.client_id, item.service_id))
-            if item.description:
-                keys.append((sale.client_id, "name:" + item.description))
-            for key in keys:
-                if _SALE_STATE_RANK[state] > _SALE_STATE_RANK.get(
-                    states.get(key), 0
-                ):
-                    states[key] = state
+        keys = []
+        if item["service_id"] is not None:
+            keys.append((sale["client_id"], item["service_id"]))
+        if item["description"]:
+            keys.append((sale["client_id"], "name:" + item["description"]))
+        for key in keys:
+            if _SALE_STATE_RANK[state] > _SALE_STATE_RANK.get(
+                states.get(key), 0
+            ):
+                states[key] = state
     return states
 
 
@@ -194,6 +207,27 @@ def _state_for(states, appt):
     return found
 
 
+def sale_states_for_day(salon, day, client_ids):
+    """The till-state map for one day and a set of clients.
+
+    The same map :func:`blocks_for_day` builds for its blocks,
+    exposed for callers describing several of the day's
+    appointments at once (the day book's pack entries): build
+    it once, read every appointment off it with
+    :func:`sale_state_from`, and no appointment ever pays for
+    its own pass over the sales table.
+    """
+    _, day_start, day_end = _day_bounds(salon, day)
+    return _sale_states(salon, day_start, day_end, set(client_ids))
+
+
+def sale_state_from(states, appt):
+    """One appointment's till state from a day map built by
+    :func:`sale_states_for_day` — the map twin of
+    :func:`sale_state_for`."""
+    return _state_for(states, appt)
+
+
 def sale_state_for(salon, appt):
     """The till state of ONE appointment, from its own day's sales.
 
@@ -201,10 +235,7 @@ def sale_state_for(salon, appt):
     builds for a whole day — callers describing one block (the
     pack entry for a fresh booking) read the same law here.
     """
-    tz = _tz(salon)
-    day = appt.start.astimezone(tz).date()
-    _, day_start, day_end = _day_bounds(salon, day)
-    states = _sale_states(salon, day_start, day_end, {appt.client_id})
+    states = sale_states_for_day(salon, appt.start, {appt.client_id})
     return _state_for(states, appt)
 
 
