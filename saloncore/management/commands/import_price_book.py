@@ -71,10 +71,21 @@ Mapping (one source of truth — this command is the only writer here):
   resolved level name longer than ``StaffLevel.name``'s limit
   likewise raises ``CommandError`` naming the row.
 
-Idempotent: every row is written with ``update_or_create`` keyed by its
-natural identity above, so re-running updates in place and never
-duplicates. When a re-import changes an existing price amount, a
-PriceChange audit row is appended (changed_by="import_price_book").
+Idempotent: every row is keyed by its natural identity above, so
+re-running updates in place and never duplicates. When a re-import
+changes an existing price amount, a PriceChange audit row is
+appended (changed_by="import_price_book").
+
+Write path (the ``import_clients`` pattern): phase 2 preloads the
+salon's stored book once and partitions every plan against it in
+memory. New rows are written in bulk batches; changed rows keep
+the exact per-row writes (a changed price goes through
+``saloncore.pricing.set_price``, so its audit row is written
+exactly as the admin path writes it); unchanged rows are not
+written at all. A price with no stored row lands with exactly the
+values ``set_price`` would create it with, and ``set_price``
+appends no audit row on a creation, so the audit trail is
+unchanged.
 
 Verbatim retention (TF-10): the source record for each service is
 stored whole in ``Service.payload`` (mirroring ``Client.payload``)
@@ -108,13 +119,16 @@ import json
 from decimal import Decimal, InvalidOperation
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import connection, transaction
+from django.db.models.query import QuerySet
 
 from saloncore.dry_run import build_dry_run_reports
 from saloncore.models import (
+    PriceChange,
     Salon,
     Service,
     ServiceCategory,
+    ServicePrice,
     StaffLevel,
 )
 from saloncore.pricing import set_price as _set_price
@@ -538,6 +552,42 @@ def _normalise_row(row, index, category_names, user_category):
     }
 
 
+def _flush_creates(model, batch, bulk_ok):
+    """Write a batch of new rows in one multi-row insert.
+
+    The write is base-class ``QuerySet.bulk_create`` — the
+    StrictConstraints guard's own ``super()`` write — called
+    directly, skipping the guard's per-instance
+    ``validate_constraints()``. That skip is caller-validated,
+    not casual (the ``import_clients`` pattern): the caller has
+    already proven every key in the batch absent from a complete
+    preload of the salon's book, so the validation's per-row
+    SELECTs would only re-ask what the preload already answered.
+    On NEDB that per-row read chain — not the write — is the
+    throughput wall. Falls back to per-row saves if the backend
+    refuses the batch, or up front when the backend cannot
+    return the new rows' ids (later batches key off them), so
+    such a backend still imports correctly, just slower.
+    """
+    if not batch:
+        return
+    if bulk_ok:
+        try:
+            # A savepoint around the attempt: a refused batch must
+            # roll back cleanly so the per-row fallback can run in
+            # the caller's transaction (on backends without
+            # savepoints the nested atomic is a pass-through and a
+            # refused statement poisons nothing).
+            with transaction.atomic():
+                QuerySet.bulk_create(model.objects.all(), batch,
+                                     batch_size=200)
+            return
+        except Exception:
+            pass
+    for obj in batch:
+        obj.save()
+
+
 def _preview_price_entries(plan, base_level_name):
     """Price entries a plan would set, in writer order: the base
     price (at ``base_level_name``) then each resolved level price.
@@ -843,43 +893,147 @@ class Command(BaseCommand):
 
         # Phase 2: write the pre-validated plans. atomic() is kept
         # only as defence-in-depth (see module docstring).
+        #
+        # The write follows the import_clients pattern: the salon's
+        # stored book is preloaded once, every plan is partitioned
+        # against it in memory (new / changed / unchanged), new
+        # rows are written in bulk batches at the end, and only
+        # changed rows pay a per-row write — a changed service its
+        # save, a changed price the saloncore.pricing.set_price
+        # path with its PriceChange audit. Unchanged rows are not
+        # written at all, so a re-import is memory-speed skips
+        # instead of a select+update per row.
         with transaction.atomic():
             if salon_obj is not None:
                 salon = salon_obj
             else:
                 salon, _ = Salon.objects.get_or_create(name=salon_name)
+            bulk_ok = connection.features.can_return_rows_from_bulk_insert
+
+            categories = {}
+            for category in ServiceCategory.objects.filter(salon=salon):
+                categories.setdefault(category.name, category)
             levels = {}
+            for level in StaffLevel.objects.filter(salon=salon):
+                levels.setdefault(level.name, level)
+
+            stored_services = list(
+                Service.objects.filter(category__salon=salon)
+                .select_related("category"))
+            stored_services += list(
+                Service.objects.exclude(category__salon=salon)
+                .exclude(external_id="")
+                .select_related("category"))
+            services_by_ext = {}
+            services_by_catname = {}
+            service_state = {}
+            for service in stored_services:
+                service_state[id(service)] = {
+                    "category": service.category,
+                    "name": service.name,
+                    "external_id": service.external_id,
+                    "description": service.description,
+                    "service_minutes": service.service_minutes,
+                    "processing_minutes": service.processing_minutes,
+                    "finishing_minutes": service.finishing_minutes,
+                    "active": service.active,
+                    "payload": service.payload,
+                }
+                if service.external_id:
+                    services_by_ext.setdefault(
+                        service.external_id, service)
+                services_by_catname.setdefault(
+                    (service.category_id, service.name), service)
+            def svc_key(service):
+                # Stored services key by pk; one created by this run
+                # has no pk yet, so it keys by identity.
+                if service.pk is not None:
+                    return service.pk
+                return f"new:{id(service)}"
+
+            price_state = {}
+            for price in ServicePrice.objects.filter(
+                    service__in=stored_services):
+                # Keyed by level ROW, not level name: a price is
+                # identified by (service, staff_level), and another
+                # salon's same-named level is a different row — a
+                # service adopted across salons by external_id gets
+                # fresh prices on this salon's levels, exactly as
+                # the per-row set_price path landed them.
+                price_state[(price.service_id, price.staff_level_id)] = {
+                    "amount": price.amount, "is_from": price.is_from,
+                    "active": price.active}
+
+            new_categories = []
+            new_levels = []
+            new_services = []
+            new_prices = []
+            pending_prices = {}
+            pending_price_audits = []
+
+            def category_for(cat_name):
+                """ServiceCategory for a plan's category name."""
+                if cat_name in categories:
+                    return categories[cat_name]
+                category = ServiceCategory(salon=salon, name=cat_name)
+                categories[cat_name] = category
+                new_categories.append(category)
+                stats["categories"] += 1
+                return category
 
             def level_for(level_name):
                 """StaffLevel for a pre-resolved level name."""
                 if level_name in levels:
                     return levels[level_name]
-                level, created = StaffLevel.objects.get_or_create(
-                    salon=salon, name=level_name)
+                level = StaffLevel(salon=salon, name=level_name)
                 levels[level_name] = level
-                stats["levels"] += int(created)
+                new_levels.append(level)
+                stats["levels"] += 1
                 return level
 
-            def set_price(service, level, amount, is_from=None,
-                          price_active=None):
-                # The write itself is the saloncore.pricing service
-                # (extracted from this closure); the importer only
-                # names itself as the audit caller and counts creates.
-                result = _set_price(
-                    service, level, amount, is_from=is_from,
-                    changed_by="import_price_book",
-                    note="Price book import", price_active=price_active)
-                stats["prices"] += int(result.created)
-                return result.price
+            def catname_key(category, name):
+                # Stored categories key by pk; a category created
+                # by this run has no pk yet, so it keys by identity
+                # — it can have no stored services either way.
+                if category.pk is not None:
+                    return (category.pk, name)
+                return (f"new:{id(category)}", name)
 
-            base_level = None
+            def same_category(stored, target):
+                return stored is target or (
+                    stored.pk is not None and target.pk is not None
+                    and stored.pk == target.pk)
+
+            # Pre-pass: resolve every category and level the
+            # plans name, then flush them, so the per-row writes
+            # below (a changed service's save, set_price on a
+            # changed price) always reference parents that
+            # already have pks — a save against a still-pending
+            # category is prohibited, and the old per-row
+            # get_or_create had always landed the parent first.
             for plan in plans:
+                if plan is None:
+                    continue
+                category_for(plan["cat_name"])
+                if plan["base_amount"] is not None:
+                    level_for(options["base_level"])
+                for level_price in plan["level_prices"]:
+                    if level_price["level_name"] is not None:
+                        level_for(level_price["level_name"])
+            _flush_creates(ServiceCategory, new_categories, bulk_ok)
+            _flush_creates(StaffLevel, new_levels, bulk_ok)
+
+            total = len(plans)
+            seen = 0
+            for plan in plans:
+                seen += 1
+                if total >= 1000 and seen % 500 == 0:
+                    self.stdout.write(
+                        f"  ... {seen} / {total} services processed")
                 if plan is None:
                     stats["skipped_services"] += 1
                     continue
-                category, created = ServiceCategory.objects.get_or_create(
-                    salon=salon, name=plan["cat_name"])
-                stats["categories"] += int(created)
+                category = category_for(plan["cat_name"])
                 external_id = plan["external_id"]
                 defaults = {
                     "description": plan["description"],
@@ -894,60 +1048,139 @@ class Command(BaseCommand):
                     # Attach the id to a row first imported without one,
                     # so the external_id lookup below finds and updates
                     # it instead of duplicating the (category, name) row.
-                    legacy = Service.objects.filter(
-                        category=category, name=plan["name"],
-                        external_id="").first()
-                    if legacy is not None and not Service.objects.filter(
-                            external_id=external_id).exists():
+                    legacy = services_by_catname.get(
+                        catname_key(category, plan["name"]))
+                    if (legacy is not None
+                            and service_state[id(legacy)]["external_id"] == ""
+                            and external_id not in services_by_ext):
                         legacy.external_id = external_id
                         legacy.save(update_fields=["external_id"])
-                    existing = Service.objects.filter(
-                        external_id=external_id).first()
-                    service, created = Service.objects.update_or_create(
-                        external_id=external_id,
-                        defaults={"category": category, "name": plan["name"],
-                                  "external_id": external_id, **defaults})
+                        service_state[id(legacy)]["external_id"] = (
+                            external_id)
+                        services_by_ext[external_id] = legacy
+                    service = services_by_ext.get(external_id)
                 else:
                     # No source id: keep the natural key and leave any
                     # stored external_id untouched (never clobber with
                     # blank).
-                    existing = Service.objects.filter(
-                        category=category, name=plan["name"]).first()
-                    service, created = Service.objects.update_or_create(
+                    service = services_by_catname.get(
+                        catname_key(category, plan["name"]))
+                if service is None:
+                    create_defaults = dict(defaults)
+                    if "finishing_minutes" not in create_defaults:
+                        # Absent on create the model default applies,
+                        # exactly as update_or_create landed it.
+                        create_defaults["finishing_minutes"] = 0
+                    service = Service(
                         category=category, name=plan["name"],
-                        defaults=defaults)
-                stats["services"] += int(created)
-                if not created:
-                    # A payload-only difference counts as an update;
-                    # a fully identical re-run counts as unchanged.
+                        external_id=external_id, **create_defaults)
+                    new_services.append(service)
+                    service_state[id(service)] = {
+                        "category": category, "name": plan["name"],
+                        "external_id": external_id, **create_defaults}
+                    if external_id:
+                        services_by_ext[external_id] = service
+                    services_by_catname[
+                        catname_key(category, plan["name"])] = service
+                    stats["services"] += 1
+                else:
+                    state = service_state[id(service)]
                     new_values = {
-                        "category_id": category.pk, "name": plan["name"],
+                        "category": category, "name": plan["name"],
                         **defaults}
                     if external_id:
                         new_values["external_id"] = external_id
                     changed = any(
-                        getattr(existing, field) != value
-                        for field, value in new_values.items())
-                    stats["services_updated" if changed
-                          else "services_unchanged"] += 1
+                        not same_category(state[key], value)
+                        if key == "category" else state[key] != value
+                        for key, value in new_values.items())
+                    if not changed:
+                        stats["services_unchanged"] += 1
+                    elif service.pk is None:
+                        # Created earlier in this same run and not
+                        # yet flushed: fold the change into the
+                        # pending instance (the clients pattern).
+                        for key, value in new_values.items():
+                            setattr(service, key, value)
+                        state.update(new_values)
+                        stats["services_updated"] += 1
+                    else:
+                        # A payload-only difference counts as an
+                        # update; a fully identical re-run counts
+                        # as unchanged (handled above).
+                        for key, value in new_values.items():
+                            setattr(service, key, value)
+                        service.save()
+                        state.update(new_values)
+                        stats["services_updated"] += 1
 
+                entries = []
                 if plan["base_amount"] is not None:
-                    if base_level is None:
-                        base_level, created = StaffLevel.objects.get_or_create(
-                            salon=salon, name=options["base_level"])
-                        stats["levels"] += int(created)
-                    set_price(service, base_level, plan["base_amount"])
-
+                    entries.append({
+                        "level_name": options["base_level"],
+                        "amount": plan["base_amount"],
+                        "is_from": None, "price_active": None})
                 for level_price in plan["level_prices"]:
                     if level_price["level_name"] is None:
                         stats["skipped_individual_prices"] += 1
                         continue
-                    set_price(service, level_for(level_price["level_name"]),
-                              level_price["amount"],
-                              is_from=level_price.get("is_from"),
-                              price_active=level_price.get("price_active"))
+                    entries.append(level_price)
                 # Per-person prices are not level prices; count and skip.
                 stats["skipped_individual_prices"] += plan["user_prices_count"]
+                for entry in entries:
+                    level = level_for(entry["level_name"])
+                    key = (svc_key(service), level.pk)
+                    current = price_state.get(key)
+                    effective = _effective_price(entry, current)
+                    if current is None:
+                        price = ServicePrice(
+                            service=service, staff_level=level,
+                            amount=effective["amount"],
+                            is_from=effective["is_from"],
+                            active=effective["active"])
+                        new_prices.append(price)
+                        pending_prices[key] = price
+                        price_state[key] = effective
+                        stats["prices"] += 1
+                    elif effective != current:
+                        pending_price = pending_prices.get(key)
+                        if pending_price is not None:
+                            # Created earlier in this same run and
+                            # not yet flushed: fold the change into
+                            # the pending row, and collect the
+                            # PriceChange audit set_price would have
+                            # appended for the amount change — it is
+                            # written once the price exists.
+                            if effective["amount"] != pending_price.amount:
+                                pending_price_audits.append((
+                                    pending_price, pending_price.amount,
+                                    effective["amount"]))
+                            pending_price.amount = effective["amount"]
+                            pending_price.is_from = effective["is_from"]
+                            pending_price.active = effective["active"]
+                            price_state[key] = effective
+                        else:
+                            # The write itself is the
+                            # saloncore.pricing service; the importer
+                            # only names itself as the audit caller
+                            # and counts creates.
+                            result = _set_price(
+                                service, level, entry["amount"],
+                                is_from=entry.get("is_from"),
+                                changed_by="import_price_book",
+                                note="Price book import",
+                                price_active=entry.get("price_active"))
+                            stats["prices"] += int(result.created)
+                            price_state[key] = effective
+                    # An identical price is not written at all.
+
+            _flush_creates(Service, new_services, bulk_ok)
+            _flush_creates(ServicePrice, new_prices, bulk_ok)
+            for price, old_amount, new_amount in pending_price_audits:
+                PriceChange.objects.create(
+                    service_price=price, changed_by="import_price_book",
+                    old_amount=old_amount, new_amount=new_amount,
+                    note="Price book import")
 
         self.stdout.write(
             "Imported price book for {salon}: {services} services, "
