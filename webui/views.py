@@ -34,6 +34,7 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
+from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.http import require_POST
 
 from bookings.availability import _tz
@@ -3312,7 +3313,17 @@ def settings_page(request):
                 ).count(),
                 "saved": request.GET.get("saved") == "1",
                 "error": request.GET.get("error", ""),
+                "book_url": request.build_absolute_uri(reverse("webui:book")),
+                "book_embed_url": request.build_absolute_uri(
+                    reverse("webui:book_embed")
+                ),
             }
+        )
+        ctx["book_embed_snippet"] = (
+            f'<iframe src="{ctx["book_embed_url"]}" '
+            f'title="Book an appointment — {salon.name}" '
+            'width="100%" height="720" style="border:0" '
+            "loading=\"lazy\"></iframe>"
         )
     return render(request, "webui/settings.html", ctx)
 
@@ -3431,8 +3442,15 @@ def _book_availability(salon):
     }
 
 
-def book_page(request):
+def book_page(request, embed=False):
     """Online booking — the salon's public page, its own brand.
+
+    With ``embed=True`` (the ``book_embed`` route) this is the
+    hostable twin: the same page and the same flow, framed on
+    the salon's own website. The template stays salon-branded
+    either way; embed only retargets the confirm/done URLs so
+    the whole journey stays inside the frame, and the embed
+    wrappers relax framing headers for those routes alone.
 
     The page is an enclave: one load, and every step of the
     journey is a room already on it — menu, times, details,
@@ -3457,7 +3475,14 @@ def book_page(request):
     time, never searched or listed here.
     """
     salon = Salon.objects.order_by("id").first()
-    ctx = {"salon": salon}
+    ctx = {"salon": salon, "embed": embed}
+    if embed:
+        # The framed surface wears the salon's own branding —
+        # read through the lane's one branding payload, never
+        # field by field here.
+        from onlinebooking.branding import salon_branding
+
+        ctx["branding"] = salon_branding(salon)
     if salon is None:
         return render(request, "webui/book.html", ctx)
     tz = _tz(salon)
@@ -3499,8 +3524,14 @@ def book_availability(request):
 
 
 @require_POST
-def book_confirm(request):
+def book_confirm(request, embed=False):
     """Take the booking — re-validated at the write, by the lane.
+
+    ``embed=True`` is the hostable twin's confirm: the write is
+    this same code path (same re-checks, same lane create);
+    only the classic no-JS redirects differ, landing back
+    inside the frame (embed page / embed done) instead of the
+    hosted page's.
 
     The slot is re-checked against a fresh `bookable_slots`
     read (fit inside a free interval), the guest is matched
@@ -3522,10 +3553,12 @@ def book_confirm(request):
 
     salon = Salon.objects.order_by("id").first()
     wants_json = request.POST.get("format") == "json"
+    book_route = "webui:book_embed" if embed else "webui:book"
+    done_route = "webui:book_done_embed" if embed else "webui:book_done"
     if salon is None:
         if wants_json:
             return JsonResponse({"ok": False, "error": "closed"}, status=404)
-        return redirect("webui:book")
+        return redirect(book_route)
     tz = _tz(salon)
     now = timezone.now().astimezone(tz)
     today = now.date()
@@ -3538,7 +3571,7 @@ def book_confirm(request):
         }
         params.update(extra)
         query = "&".join(f"{k}={v}" for k, v in params.items() if v)
-        return redirect(f"{reverse('webui:book')}?{query}")
+        return redirect(f"{reverse(book_route)}?{query}")
 
     def fail(error, message):
         # The enclave's confirm speaks JSON: a refusal is an
@@ -3568,7 +3601,7 @@ def book_confirm(request):
                 {"ok": False, "error": "invalid",
                  "message": "That booking couldn't be read — pick a time again."}
             )
-        return redirect("webui:book")
+        return redirect(book_route)
     if day < today or day >= today + datetime.timedelta(
         days=BOOKING_WINDOW_DAYS
     ) or start <= now:
@@ -3621,7 +3654,7 @@ def book_confirm(request):
                     return JsonResponse(
                         {"ok": True, "already": True, "summary": summary()}
                     )
-                return redirect("webui:book_done")
+                return redirect(done_route)
         return fail("taken", "That time was just taken — please pick another.")
 
     fits = False
@@ -3659,10 +3692,10 @@ def book_confirm(request):
     request.session["booked_appointment"] = appointment.pk
     if wants_json:
         return JsonResponse({"ok": True, "summary": summary()})
-    return redirect("webui:book_done")
+    return redirect(done_route)
 
 
-def book_done(request):
+def book_done(request, embed=False):
     """The confirmation — reached only with a booking in hand."""
     salon = Salon.objects.order_by("id").first()
     appointment = None
@@ -3676,12 +3709,50 @@ def book_done(request):
             .first()
         )
     if appointment is None:
-        return redirect("webui:book")
-    return render(
-        request,
-        "webui/book_done.html",
-        {"salon": salon, "appointment": appointment},
-    )
+        return redirect("webui:book_embed" if embed else "webui:book")
+    ctx = {"salon": salon, "appointment": appointment, "embed": embed}
+    if embed:
+        from onlinebooking.branding import salon_branding
+
+        ctx["branding"] = salon_branding(salon)
+    return render(request, "webui/book_done.html", ctx)
+
+
+# --- Hostable booking ------------------------------------------------
+#
+# The same booking page, framed on the salon's own website.
+# These wrappers are the ONLY routes in the app that relax
+# framing: `xframe_options_exempt` lifts the clickjacking
+# middleware's deny header and the CSP below names
+# frame-ancestors explicitly, both for the embed routes alone
+# — every other page keeps the app's default deny. The views
+# themselves are the hosted ones with embed=True; there is no
+# second booking path, so a framed booking re-checks and
+# commits exactly like a hosted one.
+
+
+def _frameable(response):
+    response["Content-Security-Policy"] = "frame-ancestors *"
+    return response
+
+
+@xframe_options_exempt
+def book_page_embed(request):
+    """The booking page, chromeless in a frame on the salon's site."""
+    return _frameable(book_page(request, embed=True))
+
+
+@require_POST
+@xframe_options_exempt
+def book_confirm_embed(request):
+    """The embed page's confirm — the same write as book_confirm."""
+    return _frameable(book_confirm(request, embed=True))
+
+
+@xframe_options_exempt
+def book_done_embed(request):
+    """The embed journey's confirmation, inside the frame."""
+    return _frameable(book_done(request, embed=True))
 
 
 @require_POST
@@ -4701,3 +4772,85 @@ def day_book_receipt_email(request):
     if web:
         return redirect("webui:pos")
     return JsonResponse({"ok": True, "sent_to": receipt.recipient_email})
+
+
+def _turn_join_choices(salon):
+    """The join page's pickers: this salon's services and stylists."""
+    services = Service.objects.filter(
+        category__salon=salon, active=True
+    ).select_related("category")
+    staff = StaffMember.objects.filter(salon=salon, active=True)
+    return services, staff
+
+def turn_join_page(request):
+    """FREE TURN guest join — the public page behind the door QR.
+
+    A walk-in joins the turn queue themselves: name, optional
+    phone, a service, optionally a stylist to ask for. The salon's
+    name is the brand — no OpenSalon furniture, no account, no
+    login. The write lands on the onlinebooking lane's validated
+    join (:func:`onlinebooking.turn_join.join_turn_queue`), which
+    re-checks every pick against this salon, so a crafted post
+    cannot join another salon's queue or name its stylists.
+    """
+    from onlinebooking.turn_join import TurnJoinError, join_turn_queue
+
+    salon = Salon.objects.order_by("id").first()
+    ctx = {"salon": salon, "error": ""}
+    if salon is None:
+        return render(request, "webui/turn_join.html", ctx)
+    services, staff = _turn_join_choices(salon)
+    ctx.update({"services": services, "staff": staff})
+    if request.method == "POST":
+        def picked(model_qs, key):
+            try:
+                return model_qs.get(pk=int(request.POST.get(key, "")))
+            except (ValueError, TypeError, model_qs.model.DoesNotExist):
+                return None
+
+        service = picked(services, "service")
+        staff_id = request.POST.get("requested_staff", "")
+        requested = picked(staff, "requested_staff") if staff_id else None
+        if staff_id and requested is None:
+            ctx["error"] = "That stylist is not at this salon."
+        else:
+            try:
+                entry = join_turn_queue(
+                    salon,
+                    guest_name=request.POST.get("guest_name", ""),
+                    phone=request.POST.get("phone", ""),
+                    service=service,
+                    requested_staff=requested,
+                )
+            except TurnJoinError as exc:
+                ctx["error"] = str(exc)
+            else:
+                request.session["turn_entry"] = entry.pk
+                return redirect("webui:turn_join_done")
+        ctx.update({
+            "guest_name": request.POST.get("guest_name", ""),
+            "phone": request.POST.get("phone", ""),
+            "service_id": request.POST.get("service", ""),
+            "staff_id": staff_id,
+        })
+    return render(request, "webui/turn_join.html", ctx)
+
+def turn_join_done(request):
+    """The join confirmation — reached only with a queue place."""
+    from onlinebooking.turn_join import queue_position
+
+    salon = Salon.objects.order_by("id").first()
+    entry = None
+    pk = request.session.get("turn_entry")
+    if salon is not None and pk:
+        entry = TurnEntry.objects.filter(pk=pk, salon=salon).first()
+    if entry is None:
+        return redirect("webui:turn_join")
+    position = queue_position(salon, entry)
+    if position is None:
+        return redirect("webui:turn_join")
+    return render(
+        request,
+        "webui/turn_join_done.html",
+        {"salon": salon, "entry": entry, "position": position},
+    )
