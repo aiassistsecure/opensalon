@@ -193,6 +193,7 @@ class Payment(models.Model):
     class Method(models.TextChoices):
         CASH = "cash", "Cash"
         EXTERNAL = "external", "External tender"
+        GODADDY = "godaddy", "GoDaddy"
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
@@ -221,6 +222,62 @@ class Payment(models.Model):
         return (
             f"Payment #{self.pk} — {self.get_method_display()} "
             f"{self.amount} ({self.status})"
+        )
+
+
+class GoDaddyTransaction(models.Model):
+    """One GoDaddy Commerce transaction the reconciler has seen.
+
+    The ledger is append-only and written only by
+    ``checkout.godaddy.reconcile_godaddy``: every completed charge
+    the salon's GoDaddy account reports is recorded here exactly
+    once (unique per salon + transaction id). A row whose
+    ``payment`` is set settled that payment; a row with no payment
+    is money GoDaddy took that no ticket claimed — it surfaces in
+    the cashup unallocated report and is never silently dropped.
+
+    Amounts are stored as Decimal dollars, converted from the
+    provider's cents at the API boundary. ``status`` and
+    ``entry_method`` are the provider's own words, kept verbatim
+    for the audit trail; core logic reads only ``amount``,
+    ``occurred_at`` and whether ``payment`` is set.
+    """
+
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="godaddy_transactions"
+    )
+    transaction_id = models.CharField(max_length=200)
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    status = models.CharField(max_length=40, blank=True, default="")
+    entry_method = models.CharField(max_length=40, blank=True, default="")
+    occurred_at = models.DateTimeField()
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="godaddy_transactions",
+    )
+    seen_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["occurred_at", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["salon", "transaction_id"],
+                name="godaddytxn_id_unique_per_salon",
+            )
+        ]
+
+    def __str__(self):
+        settled = (
+            f"settles Payment #{self.payment_id}"
+            if self.payment_id
+            else "unallocated"
+        )
+        return (
+            f"GoDaddy transaction {self.transaction_id} — "
+            f"{self.amount} ({settled})"
         )
 
 

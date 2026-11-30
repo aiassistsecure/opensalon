@@ -235,14 +235,28 @@ def complete_sale(sale, provider, method=None):
             status=result.status,
             provider_reference=result.reference or "",
         )
-        sale.status = Sale.Status.COMPLETED
-        sale.completed_at = timezone.now()
-        sale.save(update_fields=["status", "completed_at"])
-        for item in sale.items.filter(kind=SaleItem.Kind.PRODUCT, product__isnull=False):
-            StockMovement.objects.create(
-                product=item.product,
-                kind=StockMovement.Kind.SALE,
-                quantity_delta=-item.quantity,
-                note=f"Sale #{sale.pk}",
-            )
-        return build_receipt(sale)
+        return finalize_sale(sale)
+
+
+def finalize_sale(sale):
+    """The settlement tail, shared by every tender route.
+
+    Marks ``sale`` completed, appends one SALE ``StockMovement``
+    per product line, and builds the receipt. ``complete_sale``
+    calls this the moment a charge lands; a deferred tender (see
+    ``checkout.godaddy``) calls it when its out-of-band payment is
+    confirmed, so a sale settles exactly the same way no matter
+    which route paid it. The caller owns recording the completed
+    ``Payment`` first, inside its own transaction.
+    """
+    sale.status = Sale.Status.COMPLETED
+    sale.completed_at = timezone.now()
+    sale.save(update_fields=["status", "completed_at"])
+    for item in sale.items.filter(kind=SaleItem.Kind.PRODUCT, product__isnull=False):
+        StockMovement.objects.create(
+            product=item.product,
+            kind=StockMovement.Kind.SALE,
+            quantity_delta=-item.quantity,
+            note=f"Sale #{sale.pk}",
+        )
+    return build_receipt(sale)

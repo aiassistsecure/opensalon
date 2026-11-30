@@ -83,13 +83,13 @@ class TenderMixExportTests(TestCase):
 
     def test_empty_window_zero_rows_empty_shares(self):
         rows = export_tender_mix(self.salon, self.since, self.until)
-        self.assertEqual([r["amount"] for r in rows], ["0.00", "0.00"])
-        self.assertEqual([r["total"] for r in rows], ["0.00", "0.00"])
-        self.assertEqual([r["share_percent"] for r in rows], ["", ""])
-        self.assertEqual([r["count"] for r in rows], [0, 0])
+        self.assertEqual([r["amount"] for r in rows], ["0.00", "0.00", "0.00"])
+        self.assertEqual([r["total"] for r in rows], ["0.00", "0.00", "0.00"])
+        self.assertEqual([r["share_percent"] for r in rows], ["", "", ""])
+        self.assertEqual([r["count"] for r in rows], [0, 0, 0])
         parsed = _rows(
             export_tender_mix_csv(self.salon, self.since, self.until))
-        self.assertEqual([r["share_percent"] for r in parsed], ["", ""])
+        self.assertEqual([r["share_percent"] for r in parsed], ["", "", ""])
 
     def test_reversed_window_raises(self):
         with self.assertRaises(ValueError):

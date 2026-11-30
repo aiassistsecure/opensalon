@@ -126,6 +126,23 @@ MESSAGING_SMS_ADAPTER = os.environ.get(
     "MESSAGING_SMS_ADAPTER", "messaging.adapters.ConsoleSmsAdapter"
 )
 
+# GoDaddy Tap to Pay reconciliation: the salon's OWN GoDaddy
+# Commerce credentials (the salon is the merchant; OpenSalon never
+# takes custody of funds). The API token is a Commerce personal
+# access token, read from the environment only — never commit one.
+# Empty means the GoDaddy tender's reconciler is not configured;
+# the tender itself still records awaiting tickets.
+OPENSALON_GODADDY_API_TOKEN = os.environ.get("OPENSALON_GODADDY_API_TOKEN", "")
+OPENSALON_GODADDY_STORE_ID = os.environ.get("OPENSALON_GODADDY_STORE_ID", "")
+OPENSALON_GODADDY_API_BASE = os.environ.get(
+    "OPENSALON_GODADDY_API_BASE", "https://api.godaddy.com"
+)
+# How long after a ticket starts awaiting payment a GoDaddy charge
+# of the exact amount may still be claimed as that ticket's.
+OPENSALON_GODADDY_MATCH_WINDOW_MINUTES = int(
+    os.environ.get("OPENSALON_GODADDY_MATCH_WINDOW_MINUTES", "30")
+)
+
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

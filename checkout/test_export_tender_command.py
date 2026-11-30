@@ -87,7 +87,7 @@ class ExportTenderCommandTests(TestCase):
             text, export_tender_totals_csv(DAY, DAY, salon=self.other))
         # Header + one zero-filled-or-total row per tender method.
         lines = text.strip().splitlines()
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 4)
         for line in lines[1:]:
             self.assertTrue(line.startswith(f"{self.salon.pk},"))
         self.assertIn("cash,85.00,85.00,1", text)

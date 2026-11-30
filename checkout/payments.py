@@ -3,10 +3,12 @@
 Core never depends on any external payment service: it speaks only
 this interface. A salon that wants an external service supplies its
 own adapter implementing :class:`PaymentProvider`, and that adapter
-lives outside core. The two implementations shipped here need no
-external provider at all: cash taken at the till, and tenders that
-are settled entirely outside OpenSalon (for example on a standalone
-terminal the salon already owns).
+lives outside core. The implementations shipped here move no money
+themselves: cash taken at the till, tenders settled entirely
+outside OpenSalon (for example on a standalone terminal the salon
+already owns), and GoDaddy — settled in the GoDaddy Commerce app
+and confirmed after the fact by the reconciler in
+``checkout.godaddy``.
 """
 import uuid
 from abc import ABC, abstractmethod
@@ -95,3 +97,34 @@ class ExternalTenderProvider(PaymentProvider):
         return self._result(
             "refunded", amount, getattr(payment, "provider_reference", "")
         )
+
+
+class GoDaddyProvider(PaymentProvider):
+    """GoDaddy Tap to Pay, taken in the GoDaddy Commerce app.
+
+    The charge cannot happen here: GoDaddy's API creates no
+    transaction, and an API-created order cannot be converted into
+    one — a charge is born only inside GoDaddy's own app flow. So
+    this tender is two-phase. ``charge`` records the intent and
+    returns a *pending* result carrying the exact amount staff key
+    into the Commerce app; the ticket waits in that state until
+    ``checkout.godaddy.reconcile_godaddy`` matches the completed
+    transaction GoDaddy reports and settles the ticket with the
+    real transaction id. Never settle a sale synchronously through
+    this provider — use ``checkout.godaddy.begin_godaddy_payment``.
+
+    A refund is likewise taken in the GoDaddy app; core records it
+    against the settled payment's transaction id.
+    """
+
+    name = "godaddy"
+
+    def charge(self, amount, reference=""):
+        return self._result("pending", _validate_amount(amount), reference)
+
+    def refund(self, payment, amount):
+        amount = _validate_amount(amount)
+        return self._result(
+            "refunded", amount, getattr(payment, "provider_reference", "")
+        )
+

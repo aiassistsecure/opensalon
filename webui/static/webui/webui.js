@@ -2309,6 +2309,26 @@
             err.classList.remove("hidden");
             return;
           }
+          if (data.pending) {
+            /* GoDaddy: the ticket is recorded but not settled —
+               the charge happens in the GoDaddy app. Undo the
+               settled paint (the visit is still open), and tell
+               the desk the exact amount to key in. The ticket
+               settles itself when the payment lands. */
+            restoreSettledPaint();
+            var donePending = coEl("coComplete");
+            donePending.disabled = true;
+            donePending.textContent =
+              "Awaiting GoDaddy payment · Sale #" + data.sale_id;
+            coEl("coCancel").textContent = "Close";
+            var prePending = coEl("coReceipt");
+            prePending.textContent =
+              "Key " + data.key_in_amount + " into the GoDaddy app " +
+              "and take Tap to Pay.\nThis ticket settles itself when " +
+              "the payment lands.";
+            prePending.classList.remove("hidden");
+            return;
+          }
           coState.settled = true;
           var done = coEl("coComplete");
           done.disabled = true;

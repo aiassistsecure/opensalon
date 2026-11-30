@@ -120,12 +120,12 @@ class TenderExportTests(TestCase):
         rows = export_tender_totals(self.since, self.until)
         self.assertEqual(
             [r["method"] for r in rows], list(totals.by_method))
-        self.assertEqual([r["amount"] for r in rows], ["0.00", "0.00"])
-        self.assertEqual([r["total"] for r in rows], ["0.00", "0.00"])
-        self.assertEqual([r["count"] for r in rows], [0, 0])
+        self.assertEqual([r["amount"] for r in rows], ["0.00", "0.00", "0.00"])
+        self.assertEqual([r["total"] for r in rows], ["0.00", "0.00", "0.00"])
+        self.assertEqual([r["count"] for r in rows], [0, 0, 0])
         parsed = _rows(export_tender_totals_csv(self.since, self.until))
-        self.assertEqual([r["amount"] for r in parsed], ["0.00", "0.00"])
-        self.assertEqual([r["count"] for r in parsed], ["0", "0"])
+        self.assertEqual([r["amount"] for r in parsed], ["0.00", "0.00", "0.00"])
+        self.assertEqual([r["count"] for r in parsed], ["0", "0", "0"])
 
     def test_read_only_records_unchanged(self):
         self._pay(self.salon, "cash", "85.00")

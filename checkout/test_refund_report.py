@@ -96,9 +96,10 @@ class RefundReportTests(TestCase):
         self.assertEqual(result.total, Decimal("0.00"))
         self.assertEqual(
             result.by_tender,
-            {"cash": Decimal("0.00"), "external": Decimal("0.00")},
+            {"cash": Decimal("0.00"), "external": Decimal("0.00"),
+             "godaddy": Decimal("0.00")},
         )
-        self.assertEqual(result.counts_by_tender, {"cash": 0, "external": 0})
+        self.assertEqual(result.counts_by_tender, {"cash": 0, "external": 0, "godaddy": 0})
 
     def test_voided_sale_refund_not_counted(self):
         sale = self._completed_sale()
@@ -174,10 +175,11 @@ class RefundReportTests(TestCase):
         self.assertEqual(result.total, Decimal("74.75"))
         self.assertEqual(
             result.by_tender,
-            {"cash": Decimal("32.75"), "external": Decimal("42.00")},
+            {"cash": Decimal("32.75"), "external": Decimal("42.00"),
+             "godaddy": Decimal("0.00")},
         )
         self.assertEqual(
-            result.counts_by_tender, {"cash": 3, "external": 2}
+            result.counts_by_tender, {"cash": 3, "external": 2, "godaddy": 0}
         )
         self.assertEqual(result.by_day[self.day].total, Decimal("55.25"))
         self.assertEqual(result.by_day[self.day].refund_count, 3)
@@ -194,10 +196,10 @@ class RefundReportTests(TestCase):
         self.assertEqual(result.by_day[end].total, Decimal("12.00"))
         for entry in result.days:
             self.assertEqual(
-                set(entry.by_tender), {"cash", "external"}
+                set(entry.by_tender), {"cash", "external", "godaddy"}
             )
             self.assertEqual(
-                set(entry.counts_by_tender), {"cash", "external"}
+                set(entry.counts_by_tender), {"cash", "external", "godaddy"}
             )
 
     def test_salon_timezone_judges_the_day(self):
