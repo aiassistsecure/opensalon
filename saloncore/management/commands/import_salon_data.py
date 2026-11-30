@@ -461,8 +461,9 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
 # Every key the exporter emits (hence the importer may consume) per
 # section. Any other key in a record is unknown (TF-11).
 KNOWN_KEYS = {
-    "salons": {"id", "name", "timezone", "currency", "tagline",
-               "logo_url", "primary_color", "accent_color",
+    "salons": {"id", "name", "timezone", "currency",
+               "payroll_commission_rate", "payroll_fallback_hourly_rate",
+               "tagline", "logo_url", "primary_color", "accent_color",
                "created_at", "updated_at"},
     "service_categories": {"id", "salon_id", "name", "sort_order",
                            "active"},
@@ -480,7 +481,7 @@ KNOWN_KEYS = {
                      "created_at"},
     "staff_members": {"id", "salon_id", "external_id", "display_name",
                       "staff_level_id", "online_bookable", "active",
-                      "pin", "email"},
+                      "pin", "email", "daily_service_goal"},
     "staff_services": {"id", "staff_member_id",
                        "staff_member_external_id", "service_id",
                        "service_external_id", "enabled"},
@@ -1597,6 +1598,9 @@ def _build_slice1_previews(data):
 
     planned = {s.name: {
         "timezone": s.timezone, "currency": s.currency,
+        "payroll_commission_rate": str(s.payroll_commission_rate),
+        "payroll_fallback_hourly_rate": str(
+            s.payroll_fallback_hourly_rate),
         "tagline": s.tagline, "logo_url": s.logo_url,
         "primary_color": s.primary_color,
         "accent_color": s.accent_color}
@@ -1605,6 +1609,10 @@ def _build_slice1_previews(data):
         _preview_tally(previews["salons"], planned, row["name"], {
             "timezone": row.get("timezone", "UTC"),
             "currency": row.get("currency", "USD"),
+            "payroll_commission_rate": str(
+                row.get("payroll_commission_rate", "0.4300")),
+            "payroll_fallback_hourly_rate": str(
+                row.get("payroll_fallback_hourly_rate", "15.00")),
             "tagline": row.get("tagline", ""),
             "logo_url": row.get("logo_url", ""),
             "primary_color": row.get("primary_color", ""),
@@ -1777,7 +1785,8 @@ def _build_slice2_previews(data):
             "staff_level": ((m.staff_level.salon.name, m.staff_level.name)
                             if m.staff_level_id is not None else None),
             "online_bookable": m.online_bookable, "active": m.active,
-            "pin": m.pin, "email": m.email}
+            "pin": m.pin, "email": m.email,
+            "daily_service_goal": str(m.daily_service_goal)}
     for i, row in enumerate(data["staff_members"]):
         _preview_tally(previews["staff_members"], planned,
                        file_staff.get(str(row["id"])), {
@@ -1789,7 +1798,9 @@ def _build_slice2_previews(data):
                            "online_bookable": row["online_bookable"],
                            "active": row["active"],
                            "pin": row.get("pin", ""),
-                           "email": row.get("email", "")}, i)
+                           "email": row.get("email", ""),
+                           "daily_service_goal": str(
+                               row.get("daily_service_goal", "300.00"))}, i)
 
     db_cat = {c.pk: (c.salon.name, c.name)
               for c in ServiceCategory.objects.select_related("salon")}
@@ -2636,6 +2647,10 @@ class Command(BaseCommand):
                 defaults={
                     "timezone": row.get("timezone", "UTC"),
                     "currency": row.get("currency", "USD"),
+                    "payroll_commission_rate": row.get(
+                        "payroll_commission_rate", "0.4300"),
+                    "payroll_fallback_hourly_rate": row.get(
+                        "payroll_fallback_hourly_rate", "15.00"),
                     "tagline": row.get("tagline", ""),
                     "logo_url": row.get("logo_url", ""),
                     "primary_color": row.get("primary_color", ""),
@@ -2763,6 +2778,8 @@ class Command(BaseCommand):
                 "active": row["active"],
                 "pin": row.get("pin", ""),
                 "email": row.get("email", ""),
+                "daily_service_goal": row.get(
+                    "daily_service_goal", "300.00"),
             }
             salon = _ref(salons, row["salon_id"], "salon")
             external_id = _norm_id(row.get("external_id")) or ""

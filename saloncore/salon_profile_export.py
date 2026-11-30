@@ -18,11 +18,14 @@ field renders on its own.
 
 Columns are only real model fields, in the salon_data
 bundle's order: ``id``, ``name``, ``timezone``, ``currency``,
+``payroll_commission_rate``, ``payroll_fallback_hourly_rate``,
 ``tagline``, ``logo_url``, ``primary_color``,
 ``accent_color``, ``created_at`` and ``updated_at``
-(datetimes ISO-8601 with timezone). The Salon model carries
-no PIN, secret, or payment-provider field, so none appears
-here. No fields are invented and nothing is derived.
+(datetimes ISO-8601 with timezone; the payroll rates render
+as their decimal strings, as money does in the bundle). The
+Salon model carries no PIN, secret, or payment-provider
+field, so none appears here. No fields are invented and
+nothing is derived.
 
 Ordering for the all-salons export follows the model's own
 ordering (``name``), tightened with an ``id`` tie-break.
@@ -52,6 +55,8 @@ SALON_FIELDNAMES = [
     "name",
     "timezone",
     "currency",
+    "payroll_commission_rate",
+    "payroll_fallback_hourly_rate",
     "tagline",
     "logo_url",
     "primary_color",
@@ -73,6 +78,9 @@ def salon_profile_row(salon):
         "name": salon.name,
         "timezone": salon.timezone,
         "currency": salon.currency,
+        "payroll_commission_rate": str(salon.payroll_commission_rate),
+        "payroll_fallback_hourly_rate": str(
+            salon.payroll_fallback_hourly_rate),
         "tagline": salon.tagline,
         "logo_url": salon.logo_url,
         "primary_color": salon.primary_color,

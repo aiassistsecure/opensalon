@@ -363,7 +363,11 @@ class Command(BaseCommand):
             "salons": [
                 {
                     "id": s.id, "name": s.name, "timezone": s.timezone,
-                    "currency": s.currency, "tagline": s.tagline,
+                    "currency": s.currency,
+                    "payroll_commission_rate": str(s.payroll_commission_rate),
+                    "payroll_fallback_hourly_rate": str(
+                        s.payroll_fallback_hourly_rate),
+                    "tagline": s.tagline,
                     "logo_url": s.logo_url,
                     "primary_color": s.primary_color,
                     "accent_color": s.accent_color,
@@ -437,6 +441,7 @@ class Command(BaseCommand):
                     "online_bookable": m.online_bookable,
                     "active": m.active, "pin": m.pin,
                     "email": m.email,
+                    "daily_service_goal": str(m.daily_service_goal),
                 }
                 for m in staff
             ],
