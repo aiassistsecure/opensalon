@@ -87,7 +87,7 @@ class SaleItemModelTests(TestCase):
     def test_kind_choices(self):
         self.assertEqual(
             [c[0] for c in SaleItem.Kind.choices],
-            ["service", "product", "series", "gift_card"],
+            ["service", "product", "series", "gift_card", "package", "membership"],
         )
 
     def test_quantity_defaults_to_one(self):

@@ -44,6 +44,7 @@ urlpatterns = [
     path("daybook/receipt-email/", views.day_book_receipt_email, name="daybook_receipt_email"),
     path("daybook/products/", views.day_book_products, name="daybook_products"),
     path("daybook/gift-card/", views.day_book_gift_card, name="daybook_gift_card"),
+    path("daybook/client-holdings/", views.day_book_client_holdings, name="daybook_client_holdings"),
     path("daybook/note/", views.day_book_note, name="daybook_note"),
     path("price-book/", views.price_book, name="pricebook"),
     path("clients/", views.clients, name="clients"),

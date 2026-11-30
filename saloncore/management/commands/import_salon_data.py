@@ -420,7 +420,19 @@ from django.utils.dateparse import parse_date, parse_datetime, parse_time
 from django.utils.timezone import is_naive
 
 from bookings.models import Appointment, AppointmentNote, Break
-from checkout.models import Cashup, Payment, Receipt, Refund, Sale, SaleItem
+from checkout.models import (
+    Cashup,
+    ClientMembership,
+    ClientPackage,
+    MembershipTemplate,
+    Package,
+    PackageRedemption,
+    Payment,
+    Receipt,
+    Refund,
+    Sale,
+    SaleItem,
+)
 from catalog.models import Product, StockMovement
 from clients.models import Client, ClientNote
 from messaging.models import Campaign, CampaignSend, ReminderSend
@@ -452,6 +464,8 @@ SECTIONS = (
     "attendance_records", "price_changes", "refunds", "breaks", "cashups",
     "receipts", "reminder_sends", "campaigns", "campaign_sends",
     "staff_notifications",
+    "packages", "client_packages", "package_redemptions",
+    "membership_templates", "client_memberships",
 )
 
 # Sections an older export file may legitimately lack entirely:
@@ -462,7 +476,9 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
                      "price_changes", "refunds", "breaks", "cashups",
                      "receipts", "reminder_sends", "campaigns",
                      "campaign_sends", "staff_services",
-                     "staff_notifications")
+                     "staff_notifications", "packages",
+                     "client_packages", "package_redemptions",
+                     "membership_templates", "client_memberships")
 
 # Every key the exporter emits (hence the importer may consume) per
 # section. Any other key in a record is unknown (TF-11).
@@ -551,6 +567,21 @@ KNOWN_KEYS = {
                             "appointment_id",
                             "appointment_external_id", "kind",
                             "created_at", "seen_at"},
+    "packages": {"id", "salon_id", "name", "service_id",
+                 "service_external_id", "sessions", "price", "active"},
+    "client_packages": {"id", "client_id", "client_external_id",
+                        "package_id", "sale_id", "sessions_total",
+                        "purchased_at", "status"},
+    "package_redemptions": {"id", "client_package_id", "sale_id",
+                            "appointment_id",
+                            "appointment_external_id", "redeemed_at"},
+    "membership_templates": {"id", "salon_id", "name", "price",
+                             "duration_days", "discount_percent",
+                             "service_ids", "service_external_ids",
+                             "active"},
+    "client_memberships": {"id", "client_id", "client_external_id",
+                           "template_id", "sale_id", "starts_at",
+                           "ends_at", "cancelled"},
 }
 
 TOP_LEVEL_KEYS = set(SECTIONS) | {"counts"}
@@ -635,6 +666,9 @@ BOOL_FIELDS = {
     "roster_patterns": ("active",),
     "shift_overrides": ("is_off",),
     "breaks": ("paid",),
+    "packages": ("active",),
+    "membership_templates": ("active",),
+    "client_memberships": ("cancelled",),
 }
 
 
@@ -722,6 +756,16 @@ _ID_FIELDS = {
                             "staff_member_external_id",
                             "appointment_id",
                             "appointment_external_id"),
+    "packages": ("id", "salon_id", "service_id",
+                 "service_external_id"),
+    "client_packages": ("id", "client_id", "client_external_id",
+                        "package_id", "sale_id"),
+    "package_redemptions": ("id", "client_package_id", "sale_id",
+                            "appointment_id",
+                            "appointment_external_id"),
+    "membership_templates": ("id", "salon_id"),
+    "client_memberships": ("id", "client_id", "client_external_id",
+                           "template_id", "sale_id"),
 }
 
 # (section, field) -> model whose external_id limit governs it.
@@ -768,6 +812,14 @@ _EXTERNAL_ID_LIMITS = {
         StaffMember._meta.get_field("external_id").max_length,
     ("staff_notifications", "appointment_external_id"):
         Appointment._meta.get_field("external_id").max_length,
+    ("packages", "service_external_id"):
+        Service._meta.get_field("external_id").max_length,
+    ("client_packages", "client_external_id"):
+        Client._meta.get_field("external_id").max_length,
+    ("package_redemptions", "appointment_external_id"):
+        Appointment._meta.get_field("external_id").max_length,
+    ("client_memberships", "client_external_id"):
+        Client._meta.get_field("external_id").max_length,
 }
 
 
@@ -962,6 +1014,16 @@ def _validate(data):
         "staff_notifications": ("id", "staff_member_id",
                                 "appointment_id", "kind",
                                 "created_at"),
+        "packages": ("id", "salon_id", "name", "service_id",
+                     "sessions", "price"),
+        "client_packages": ("id", "client_id", "package_id",
+                            "sessions_total", "purchased_at", "status"),
+        "package_redemptions": ("id", "client_package_id",
+                                "redeemed_at"),
+        "membership_templates": ("id", "salon_id", "name", "price",
+                                 "duration_days", "discount_percent"),
+        "client_memberships": ("id", "client_id", "template_id",
+                               "starts_at", "ends_at"),
     }
     for section, fields in required.items():
         for row in data[section]:
@@ -1003,6 +1065,10 @@ def _validate(data):
         if row.get("external_id")}
     sale_ids = {row["id"] for row in data["sales"]}
     campaign_ids = {row["id"] for row in data["campaigns"]}
+    package_ids = {row["id"] for row in data["packages"]}
+    client_package_ids = {row["id"] for row in data["client_packages"]}
+    membership_template_ids = {
+        row["id"] for row in data["membership_templates"]}
     price_ids = {row["id"] for row in data["service_prices"]
                  if "id" in row}
     service_ext_by_id = {
@@ -1436,6 +1502,110 @@ def _validate(data):
         if row.get("seen_at") is not None:
             _checked_datetime(
                 row["seen_at"], f"staff_notifications seen_at "
+                f"record id {row.get('id')!r}")
+    for row in data["packages"]:
+        _check_ref(salon_ids, row["salon_id"], "salon")
+        _check_appt_ref(
+            service_ids, service_ext_ids, row.get("service_id"),
+            row.get("service_external_id"), "service")
+        sessions = row["sessions"]
+        if (not isinstance(sessions, int)
+                or isinstance(sessions, bool) or sessions < 1):
+            raise CommandError(
+                f"Bad packages sessions: {sessions!r}.")
+        try:
+            price = Decimal(str(row["price"]))
+        except (InvalidOperation, ValueError) as exc:
+            raise CommandError(
+                f"Bad packages price: {row.get('price')!r}.") from exc
+        if price < 0:
+            raise CommandError(
+                f"Bad packages price: {row.get('price')!r} is negative.")
+    for row in data["client_packages"]:
+        _check_appt_ref(
+            client_ids, client_ext_ids, row.get("client_id"),
+            row.get("client_external_id"), "client")
+        _check_ref(package_ids, row["package_id"], "package")
+        if row.get("sale_id") is not None:
+            _check_ref(sale_ids, row["sale_id"], "sale")
+        if row["status"] not in ClientPackage.Status.values:
+            raise CommandError(
+                f"Bad client_packages status: {row['status']!r}.")
+        total = row["sessions_total"]
+        if (not isinstance(total, int)
+                or isinstance(total, bool) or total < 1):
+            raise CommandError(
+                f"Bad client_packages sessions_total: {total!r}.")
+        # purchased_at is part of the bundle's identity:
+        # required and timezone-explicit (TF-7).
+        _checked_datetime(
+            row["purchased_at"], f"client_packages purchased_at "
+            f"record id {row.get('id')!r}")
+    for row in data["package_redemptions"]:
+        _check_ref(
+            client_package_ids, row["client_package_id"],
+            "client_package")
+        if row.get("sale_id") is not None:
+            _check_ref(sale_ids, row["sale_id"], "sale")
+        if (row.get("appointment_id") is not None
+                or row.get("appointment_external_id")):
+            _check_appt_ref(
+                appointment_ids, appointment_ext_ids,
+                row.get("appointment_id"),
+                row.get("appointment_external_id"), "appointment")
+        _checked_datetime(
+            row["redeemed_at"], f"package_redemptions redeemed_at "
+            f"record id {row.get('id')!r}")
+    for row in data["membership_templates"]:
+        _check_ref(salon_ids, row["salon_id"], "salon")
+        try:
+            price = Decimal(str(row["price"]))
+            percent = Decimal(str(row["discount_percent"]))
+        except (InvalidOperation, ValueError) as exc:
+            raise CommandError(
+                f"Bad membership_templates money/percent: "
+                f"{row.get('price')!r} / "
+                f"{row.get('discount_percent')!r}.") from exc
+        if price < 0:
+            raise CommandError(
+                f"Bad membership_templates price: "
+                f"{row.get('price')!r} is negative.")
+        if percent < 0 or percent > 100:
+            raise CommandError(
+                f"Bad membership_templates discount_percent: "
+                f"{row.get('discount_percent')!r} is outside 0-100.")
+        duration = row["duration_days"]
+        if (not isinstance(duration, int)
+                or isinstance(duration, bool) or duration < 1):
+            raise CommandError(
+                f"Bad membership_templates duration_days: "
+                f"{duration!r}.")
+        service_ids_raw = row.get("service_ids") or []
+        service_ext_raw = row.get("service_external_ids") or []
+        if (not isinstance(service_ids_raw, list)
+                or not isinstance(service_ext_raw, list)
+                or len(service_ids_raw) != len(service_ext_raw)):
+            raise CommandError(
+                f"Bad membership_templates service lists: "
+                f"record id {row.get('id')!r} carries mismatched "
+                f"service_ids / service_external_ids.")
+        for old_id, external_id in zip(
+                service_ids_raw, service_ext_raw):
+            _check_appt_ref(
+                service_ids, service_ext_ids, old_id, external_id,
+                "service")
+    for row in data["client_memberships"]:
+        _check_appt_ref(
+            client_ids, client_ext_ids, row.get("client_id"),
+            row.get("client_external_id"), "client")
+        _check_ref(
+            membership_template_ids, row["template_id"],
+            "membership_template")
+        if row.get("sale_id") is not None:
+            _check_ref(sale_ids, row["sale_id"], "sale")
+        for field in ("starts_at", "ends_at"):
+            _checked_datetime(
+                row[field], f"client_memberships {field} "
                 f"record id {row.get('id')!r}")
 
 
@@ -3943,6 +4113,188 @@ class Command(BaseCommand):
             StaffNotification, notification_part.pending, bulk_ok)
         for obj, raw in restores:
             _restore_created_at(obj, raw)
+
+        package_part = _Partition()
+        for package in Package.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            package_part.seed(
+                (package.salon_id, package.name, package.service_id),
+                package, {
+                    "sessions": package.sessions, "price": package.price,
+                    "active": package.active})
+        packages = {}
+        total = len(data["packages"])
+        for seen, row in enumerate(data["packages"], 1):
+            tick(seen, total, "packages")
+            salon = _ref(salons, row["salon_id"], "salon")
+            service = _resolve_appt_ref(
+                services, services_by_ext, row,
+                "service_id", "service_external_id", "service")
+            defaults = {
+                "sessions": row["sessions"],
+                "price": Decimal(str(row["price"])),
+                "active": row["active"],
+            }
+            package, _created = package_part.apply(
+                (salon.pk, row["name"], service.pk),
+                Package(salon=salon, name=row["name"], service=service,
+                        **defaults),
+                defaults)
+            packages[row["id"]] = package
+        _flush_creates(Package, package_part.pending, bulk_ok)
+
+        client_package_part = _Partition()
+        for bundle in ClientPackage.objects.filter(
+                client_id__in=[c.pk for c in clients.values()]):
+            client_package_part.seed(
+                (bundle.client_id, bundle.package_id, bundle.sale_id,
+                 bundle.purchased_at), bundle, {})
+        client_packages = {}
+        total = len(data["client_packages"])
+        for seen, row in enumerate(data["client_packages"], 1):
+            tick(seen, total, "client_packages")
+            purchased_at = _checked_datetime(
+                row["purchased_at"], "client_packages purchased_at")
+            # Held value, append-only: the natural key — an
+            # already-restored bundle is returned untouched,
+            # never updated and never duplicated.
+            client = _resolve_appt_ref(
+                clients, clients_by_ext, row,
+                "client_id", "client_external_id", "client")
+            package = _ref(packages, row["package_id"], "package")
+            sale = (
+                _ref(sales, row["sale_id"], "sale")
+                if row.get("sale_id") is not None else None)
+            bundle, _created = client_package_part.apply(
+                (client.pk, package.pk,
+                 sale.pk if sale is not None else None, purchased_at),
+                ClientPackage(
+                    client=client, package=package, sale=sale,
+                    sessions_total=row["sessions_total"],
+                    purchased_at=purchased_at, status=row["status"]),
+                {}, update=False)
+            client_packages[row["id"]] = bundle
+        _flush_creates(
+            ClientPackage, client_package_part.pending, bulk_ok)
+
+        redemption_part = _Partition()
+        for redemption in PackageRedemption.objects.filter(
+                client_package_id__in=[
+                    b.pk for b in client_packages.values()]):
+            redemption_part.seed(
+                (redemption.client_package_id, redemption.sale_id,
+                 redemption.appointment_id, redemption.redeemed_at),
+                redemption, {})
+        total = len(data["package_redemptions"])
+        for seen, row in enumerate(data["package_redemptions"], 1):
+            tick(seen, total, "package_redemptions")
+            redeemed_at = _checked_datetime(
+                row["redeemed_at"], "package_redemptions redeemed_at")
+            # Ledger row, append-only: the natural key — an
+            # already-restored redemption is returned untouched.
+            bundle = _ref(
+                client_packages, row["client_package_id"],
+                "client_package")
+            sale = (
+                _ref(sales, row["sale_id"], "sale")
+                if row.get("sale_id") is not None else None)
+            appointment = (
+                _resolve_appt_ref(
+                    appointments, appointments_by_ext, row,
+                    "appointment_id", "appointment_external_id",
+                    "appointment")
+                if (row.get("appointment_id") is not None
+                    or row.get("appointment_external_id")) else None)
+            redemption_part.apply(
+                (bundle.pk, sale.pk if sale is not None else None,
+                 appointment.pk if appointment is not None else None,
+                 redeemed_at),
+                PackageRedemption(
+                    client_package=bundle, sale=sale,
+                    appointment=appointment, redeemed_at=redeemed_at),
+                {}, update=False)
+        _flush_creates(
+            PackageRedemption, redemption_part.pending, bulk_ok)
+
+        template_part = _Partition()
+        for template in MembershipTemplate.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            template_part.seed(
+                (template.salon_id, template.name), template, {
+                    "price": template.price,
+                    "duration_days": template.duration_days,
+                    "discount_percent": template.discount_percent,
+                    "active": template.active})
+        membership_templates = {}
+        template_services = []
+        total = len(data["membership_templates"])
+        for seen, row in enumerate(data["membership_templates"], 1):
+            tick(seen, total, "membership_templates")
+            salon = _ref(salons, row["salon_id"], "salon")
+            defaults = {
+                "price": Decimal(str(row["price"])),
+                "duration_days": row["duration_days"],
+                "discount_percent": Decimal(
+                    str(row["discount_percent"])),
+                "active": row["active"],
+            }
+            template, _created = template_part.apply(
+                (salon.pk, row["name"]),
+                MembershipTemplate(salon=salon, name=row["name"],
+                                   **defaults),
+                defaults)
+            membership_templates[row["id"]] = template
+            chosen = [
+                _resolve_appt_ref(
+                    services, services_by_ext,
+                    {"service_id": old_id,
+                     "service_external_id": external_id},
+                    "service_id", "service_external_id", "service")
+                for old_id, external_id in zip(
+                    row.get("service_ids") or [],
+                    row.get("service_external_ids") or [])
+            ]
+            template_services.append((template, chosen))
+        _flush_creates(
+            MembershipTemplate, template_part.pending, bulk_ok)
+        for template, chosen in template_services:
+            template.services.set(chosen)
+
+        membership_part = _Partition()
+        for membership in ClientMembership.objects.filter(
+                client_id__in=[c.pk for c in clients.values()]):
+            membership_part.seed(
+                (membership.client_id, membership.template_id,
+                 membership.sale_id, membership.starts_at),
+                membership, {})
+        total = len(data["client_memberships"])
+        for seen, row in enumerate(data["client_memberships"], 1):
+            tick(seen, total, "client_memberships")
+            starts_at = _checked_datetime(
+                row["starts_at"], "client_memberships starts_at")
+            ends_at = _checked_datetime(
+                row["ends_at"], "client_memberships ends_at")
+            # Held term, append-only: the natural key — an
+            # already-restored membership is returned untouched.
+            client = _resolve_appt_ref(
+                clients, clients_by_ext, row,
+                "client_id", "client_external_id", "client")
+            template = _ref(
+                membership_templates, row["template_id"],
+                "membership_template")
+            sale = (
+                _ref(sales, row["sale_id"], "sale")
+                if row.get("sale_id") is not None else None)
+            membership_part.apply(
+                (client.pk, template.pk,
+                 sale.pk if sale is not None else None, starts_at),
+                ClientMembership(
+                    client=client, template=template, sale=sale,
+                    starts_at=starts_at, ends_at=ends_at,
+                    cancelled=row["cancelled"]),
+                {}, update=False)
+        _flush_creates(
+            ClientMembership, membership_part.pending, bulk_ok)
 
         self.stdout.write("IMPORT_SUMMARY " + json.dumps(
             {section: len(data[section]) for section in SECTIONS},

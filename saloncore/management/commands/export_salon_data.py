@@ -180,7 +180,19 @@ import json
 from django.core.management.base import BaseCommand, CommandError
 
 from bookings.models import Appointment, AppointmentNote, Break
-from checkout.models import Cashup, Payment, Receipt, Refund, Sale, SaleItem
+from checkout.models import (
+    Cashup,
+    ClientMembership,
+    ClientPackage,
+    MembershipTemplate,
+    Package,
+    PackageRedemption,
+    Payment,
+    Receipt,
+    Refund,
+    Sale,
+    SaleItem,
+)
 from catalog.models import Product, StockMovement
 from clients.models import Client, ClientNote
 from messaging.models import Campaign, CampaignSend, ReminderSend
@@ -358,6 +370,21 @@ class Command(BaseCommand):
         staff_notifications = StaffNotification.objects.filter(
             staff_member_id__in=staff_ids
         ).select_related("staff_member", "appointment")
+        packages = Package.objects.filter(
+            salon_id__in=salon_ids).select_related("service")
+        client_packages = ClientPackage.objects.filter(
+            client_id__in=client_ids
+        ).select_related("client", "package")
+        client_package_ids = list(
+            client_packages.values_list("id", flat=True))
+        package_redemptions = PackageRedemption.objects.filter(
+            client_package_id__in=client_package_ids
+        ).select_related("appointment")
+        membership_templates = MembershipTemplate.objects.filter(
+            salon_id__in=salon_ids).prefetch_related("services")
+        client_memberships = ClientMembership.objects.filter(
+            client_id__in=client_ids
+        ).select_related("client", "template")
 
         data = {
             "salons": [
@@ -709,6 +736,63 @@ class Command(BaseCommand):
                     "seen_at": _dt(n.seen_at),
                 }
                 for n in staff_notifications
+            ],
+            "packages": [
+                {
+                    "id": p.id, "salon_id": p.salon_id, "name": p.name,
+                    "service_id": p.service_id,
+                    "service_external_id": p.service.external_id,
+                    "sessions": p.sessions, "price": str(p.price),
+                    "active": p.active,
+                }
+                for p in packages
+            ],
+            "client_packages": [
+                {
+                    "id": cp.id, "client_id": cp.client_id,
+                    "client_external_id": cp.client.external_id,
+                    "package_id": cp.package_id, "sale_id": cp.sale_id,
+                    "sessions_total": cp.sessions_total,
+                    "purchased_at": _dt(cp.purchased_at),
+                    "status": cp.status,
+                }
+                for cp in client_packages
+            ],
+            "package_redemptions": [
+                {
+                    "id": r.id, "client_package_id": r.client_package_id,
+                    "sale_id": r.sale_id,
+                    "appointment_id": r.appointment_id,
+                    "appointment_external_id": (
+                        r.appointment.external_id if r.appointment else None
+                    ),
+                    "redeemed_at": _dt(r.redeemed_at),
+                }
+                for r in package_redemptions
+            ],
+            "membership_templates": [
+                {
+                    "id": t.id, "salon_id": t.salon_id, "name": t.name,
+                    "price": str(t.price),
+                    "duration_days": t.duration_days,
+                    "discount_percent": str(t.discount_percent),
+                    "service_ids": [s.id for s in t.services.all()],
+                    "service_external_ids": [
+                        s.external_id for s in t.services.all()],
+                    "active": t.active,
+                }
+                for t in membership_templates
+            ],
+            "client_memberships": [
+                {
+                    "id": m.id, "client_id": m.client_id,
+                    "client_external_id": m.client.external_id,
+                    "template_id": m.template_id, "sale_id": m.sale_id,
+                    "starts_at": _dt(m.starts_at),
+                    "ends_at": _dt(m.ends_at),
+                    "cancelled": m.cancelled,
+                }
+                for m in client_memberships
             ],
         }
         data["counts"] = {

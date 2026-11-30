@@ -68,6 +68,80 @@
   </section>
 </div>
 
+<div class="pos-grid">
+  <section class="pos-card">
+    <h2 class="pos-h">Sell a package</h2>
+    <form method="post">{% csrf_token %}
+      <input type="hidden" name="action" value="package_sale">
+      <div class="pos-tender"><span>Package</span>
+        <select name="package" required aria-label="Package">
+          {% for package in package_options %}<option value="{{ package.pk }}">{{ package.name }} — {{ package.sessions }} x {{ package.service.name }} · ${{ package.price }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="pos-tender"><span>Client</span>
+        <select name="client" required aria-label="Client">
+          {% for client in client_options %}<option value="{{ client.pk }}">{{ client }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="pos-tender"><span>Paid by</span>
+        <select name="tender" aria-label="How the purchaser paid">
+          <option value="cash">Cash</option>
+          <option value="external">Card · salon terminal</option>
+        </select>
+      </div>
+      <button class="pos-cashup-btn" type="submit">Sell package</button>
+    </form>
+    <p class="pos-empty">Sessions land on the client's card at once — the desk spends them at day-book checkout.</p>
+  </section>
+
+  <section class="pos-card">
+    <h2 class="pos-h">Client packages</h2>
+    {% for row in package_rows %}
+    <div class="pos-tender"><span>{{ row.bundle.package.name }} · {{ row.bundle.client }}</span><b>{{ row.remaining }} of {{ row.bundle.sessions_total }} left</b></div>
+    <div class="pos-cu-sub">{{ row.status_label }}</div>
+    {% empty %}
+    <p class="pos-empty">No packages yet. Sell the first one with the form beside this list.</p>
+    {% endfor %}
+  </section>
+</div>
+
+<div class="pos-grid">
+  <section class="pos-card">
+    <h2 class="pos-h">Sell a membership</h2>
+    <form method="post">{% csrf_token %}
+      <input type="hidden" name="action" value="membership_sale">
+      <div class="pos-tender"><span>Membership</span>
+        <select name="template" required aria-label="Membership">
+          {% for template in membership_options %}<option value="{{ template.pk }}">{{ template.name }} — {{ template.discount_percent }}% off · {{ template.duration_days }} days · ${{ template.price }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="pos-tender"><span>Client</span>
+        <select name="client" required aria-label="Client">
+          {% for client in client_options %}<option value="{{ client.pk }}">{{ client }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="pos-tender"><span>Paid by</span>
+        <select name="tender" aria-label="How the purchaser paid">
+          <option value="cash">Cash</option>
+          <option value="external">Card · salon terminal</option>
+        </select>
+      </div>
+      <button class="pos-cashup-btn" type="submit">Sell membership</button>
+    </form>
+    <p class="pos-empty">The discount is live from today — day-book checkout applies it when the desk ticks the membership.</p>
+  </section>
+
+  <section class="pos-card">
+    <h2 class="pos-h">Client memberships</h2>
+    {% for row in membership_rows %}
+    <div class="pos-tender"><span>{{ row.membership.template.name }} · {{ row.membership.client }}</span><b>{{ row.membership.template.discount_percent }}% off</b></div>
+    <div class="pos-cu-sub">{{ row.status_label }} · through {{ row.membership.ends_at|date:"M j, Y" }}</div>
+    {% empty %}
+    <p class="pos-empty">No memberships yet. Sell the first one with the form beside this list.</p>
+    {% endfor %}
+  </section>
+</div>
+
 <section class="pos-card pos-sales">
   <h2 class="pos-h">Today's sales</h2>
   {% for row in sales_rows %}
