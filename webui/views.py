@@ -40,7 +40,9 @@ from django.views.decorators.http import require_POST
 from bookings.availability import _tz
 from bookings.daybook import blocks_for_day as feed_blocks_for_day
 from bookings.daybook import sale_state_for as feed_sale_state_for
-from bookings.models import Appointment, AppointmentNote, Break, TurnEntry
+from bookings.models import (
+    Appointment, AppointmentNote, Break, TurnEntry, WaitlistEntry,
+)
 from bookings.turns import (
     call_next,
     convert_to_appointment,
@@ -951,10 +953,15 @@ def _day_book_context(request, *, light=False, kit=None):
     if salon is not None and day == today and not light:
         turn_board = _turn_board(salon, day, tz)
 
+    waitlist_panel = None
+    if salon is not None and not light:
+        waitlist_panel = _waitlist_panel(salon, day, tz)
+
     context = {
         "nav_key": "daybook",
         "day": day,
         "turn_board": turn_board,
+        "waitlist_panel": waitlist_panel,
         "prev_day": day - datetime.timedelta(days=1),
         "next_day": day + datetime.timedelta(days=1),
         "today": today,
@@ -1120,6 +1127,114 @@ def day_book_turn_action(request, entry_id):
             entry.seated_at = timezone.now()
             fields.append("seated_at")
         entry.save(update_fields=fields)
+    return redirect("webui:daybook")
+
+
+# --- Waitlist panel -------------------------------------------------------
+#
+# The waitlist lives on the day book for the date the guests are
+# hoping for: when an appointment that day is cancelled, the
+# matching entries are right there and the desk offers the slot.
+# Offer marks the offer, Book turns the entry into the real
+# appointment that fills the slot (bookings.waitlist), Leave
+# takes the guest off the list. No messaging — the desk makes
+# the call; this panel is the list they work from.
+
+_WAITLIST_ACTIONS = {
+    # action key: (label, from-statuses, to-status)
+    "offer": ("Offer", (WaitlistEntry.Status.WAITING,),
+              WaitlistEntry.Status.OFFERED),
+    "leave": ("Leave", (WaitlistEntry.Status.WAITING,
+                        WaitlistEntry.Status.OFFERED),
+              WaitlistEntry.Status.LEFT),
+}
+
+
+def _waitlist_panel(salon, day, tz):
+    """The waitlist for ``day`` at ``salon``: who's still hoping."""
+
+    def row(entry):
+        return {
+            "entry": entry,
+            "service_name": entry.service.name if entry.service_id else "",
+            "preferred_name": (
+                entry.preferred_staff.display_name
+                if entry.preferred_staff_id else ""
+            ),
+            "status_label": entry.get_status_display(),
+            "joined_label": _fmt_time(entry.created_at.astimezone(tz).time()),
+            "actions": [
+                {"key": key, "label": label}
+                for key, (label, from_statuses, _to)
+                in _WAITLIST_ACTIONS.items()
+                if entry.status in from_statuses
+            ],
+        }
+
+    entries = (
+        WaitlistEntry.objects.filter(
+            salon=salon, target_date=day,
+            status__in=(
+                WaitlistEntry.Status.WAITING, WaitlistEntry.Status.OFFERED,
+            ),
+        )
+        .select_related("service", "preferred_staff")
+        .order_by("created_at", "pk")
+    )
+    staff = StaffMember.objects.filter(salon=salon, active=True)
+    return {
+        "day": day,
+        "rows": [row(e) for e in entries],
+        "staff": staff,
+    }
+
+
+@require_POST
+def day_book_waitlist_action(request, entry_id):
+    """Work one waitlist entry: offer / leave, or book the slot.
+
+    Book is not a status move — it creates the appointment with
+    the stylist and start time the desk posts (the freed slot),
+    via bookings.waitlist.book_waitlist_entry. A refusal (wrong
+    status, another salon's stylist, a start off the entry's
+    date) leaves the entry exactly as it was; the desk is
+    redirected back to the book either way.
+    """
+    from bookings.waitlist import WaitlistError, book_waitlist_entry
+
+    salon = Salon.objects.order_by("id").first()
+    entry = (
+        WaitlistEntry.objects.filter(pk=entry_id, salon=salon).first()
+        if salon is not None
+        else None
+    )
+    if entry is None:
+        return HttpResponseNotFound("no such waitlist entry")
+    action = request.POST.get("action", "")
+    if action == "book":
+        member = StaffMember.objects.filter(
+            pk=request.POST.get("staff") or None, salon=salon,
+        ).first()
+        try:
+            hour, minute = (
+                int(p) for p in request.POST.get("time", "").split(":")
+            )
+            start = datetime.datetime.combine(
+                entry.target_date, datetime.time(hour, minute),
+                tzinfo=_tz(salon),
+            )
+        except ValueError:
+            start = None
+        if member is not None and start is not None:
+            try:
+                book_waitlist_entry(entry, staff_member=member, start=start)
+            except WaitlistError:
+                pass
+        return redirect("webui:daybook")
+    spec = _WAITLIST_ACTIONS.get(action)
+    if spec is not None and entry.status in spec[1]:
+        entry.status = spec[2]
+        entry.save(update_fields=["status", "updated_at"])
     return redirect("webui:daybook")
 
 
@@ -4874,4 +4989,84 @@ def turn_join_done(request):
         request,
         "webui/turn_join_done.html",
         {"salon": salon, "entry": entry, "position": position},
+    )
+
+
+# --- Waitlist join ---------------------------------------------------------
+#
+# The public twin of the turn join, at the book URL family: a
+# guest who couldn't find a slot leaves their name, phone,
+# service, an optional preferred stylist, and the date they're
+# hoping for. The write lands on bookings.waitlist.join_waitlist,
+# which re-checks every pick against this salon. The salon's
+# name is the brand — no OpenSalon furniture, no account.
+
+
+def waitlist_join_page(request):
+    """Join the waitlist — the public page behind the book page."""
+    from bookings.waitlist import WaitlistError, join_waitlist
+
+    salon = Salon.objects.order_by("id").first()
+    ctx = {"salon": salon, "error": ""}
+    if salon is None:
+        return render(request, "webui/waitlist_join.html", ctx)
+    services, staff = _turn_join_choices(salon)
+    today = timezone.now().astimezone(_tz(salon)).date()
+    ctx.update({"services": services, "staff": staff, "today": today})
+    if request.method == "POST":
+        def picked(model_qs, key):
+            try:
+                return model_qs.get(pk=int(request.POST.get(key, "")))
+            except (ValueError, TypeError, model_qs.model.DoesNotExist):
+                return None
+
+        service = picked(services, "service")
+        staff_id = request.POST.get("preferred_staff", "")
+        preferred = picked(staff, "preferred_staff") if staff_id else None
+        try:
+            target_date = datetime.date.fromisoformat(
+                request.POST.get("target_date", "")
+            )
+        except ValueError:
+            target_date = None
+        if staff_id and preferred is None:
+            ctx["error"] = "That stylist is not at this salon."
+        else:
+            try:
+                entry = join_waitlist(
+                    salon,
+                    guest_name=request.POST.get("guest_name", ""),
+                    phone=request.POST.get("phone", ""),
+                    service=service,
+                    preferred_staff=preferred,
+                    target_date=target_date,
+                )
+            except WaitlistError as exc:
+                ctx["error"] = str(exc)
+            else:
+                request.session["waitlist_entry"] = entry.pk
+                return redirect("webui:waitlist_join_done")
+        ctx.update({
+            "guest_name": request.POST.get("guest_name", ""),
+            "phone": request.POST.get("phone", ""),
+            "service_id": request.POST.get("service", ""),
+            "staff_id": staff_id,
+            "target_date": request.POST.get("target_date", ""),
+        })
+    return render(request, "webui/waitlist_join.html", ctx)
+
+
+def waitlist_join_done(request):
+    """The join confirmation — reached only with a waitlist place."""
+    salon = Salon.objects.order_by("id").first()
+    entry = None
+    pk = request.session.get("waitlist_entry")
+    if salon is not None and pk:
+        entry = WaitlistEntry.objects.filter(pk=pk, salon=salon).first()
+    if entry is None:
+        return redirect("webui:waitlist_join")
+    return render(
+        request,
+        "webui/waitlist_join_done.html",
+        {"salon": salon, "entry": entry},
     )

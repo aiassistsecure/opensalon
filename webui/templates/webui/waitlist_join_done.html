@@ -1,0 +1,22 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>You're on the waitlist — {{ salon.name }}</title>
+<link rel="stylesheet" href="{% static 'webui/webui.css' %}?v={{ asset_v }}">
+</head>
+<body class="book-body">
+<main class="book-wrap">
+  <header class="book-head">
+    <div class="book-brand">{{ salon.name }}</div>
+    <div class="book-sub">Waitlist</div>
+  </header>
+  <section class="book-card">
+    <h2 class="book-h">You're on the list, {{ entry.guest_name }}</h2>
+    <p class="book-pick">You're on the waitlist{% if entry.service %} for {{ entry.service.name }}{% endif %} on {{ entry.target_date|date:"l, F j" }}.<br>If a slot opens up, we'll call {% if entry.phone %}you at {{ entry.phone }}{% else %}you{% endif %}.</p>
+    <p class="book-note">Keep your phone nearby that day — offered slots go to the first guest who takes them.</p>
+  </section>
+</main>
+</body>
+</html>
