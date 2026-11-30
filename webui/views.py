@@ -50,7 +50,7 @@ from bookings.turns import (
     convert_to_appointment,
     eligible_staff,
     next_up,
-    turns_taken_today,
+    taken_map,
     waiting_queue,
 )
 from clients.models import Client, ClientNote
@@ -1041,11 +1041,19 @@ def _turn_board(salon, day, tz):
     )
     rotation_enabled = salon.turn_rotation_enabled
     head_service = waiting[0].service if waiting else None
-    up = next_up(salon, day, service=head_service) if rotation_enabled else None
+    # One grouped pass carries every member's fairness facts —
+    # the rotation reads it and so do the counters, instead of a
+    # count (and, inside next_up, a latest-row lookup) per member.
+    taken = taken_map(salon, day)
+    up = (
+        next_up(salon, day, service=head_service, taken=taken)
+        if rotation_enabled
+        else None
+    )
     counters = [
         {
             "member": member,
-            "taken": turns_taken_today(salon, member, day),
+            "taken": taken.get(member.pk, (0, None))[0],
             "is_next": up is not None and member.pk == up.pk,
         }
         for member in eligible_staff(salon, day)

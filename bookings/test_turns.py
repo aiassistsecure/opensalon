@@ -7,6 +7,7 @@ from bookings.turns import (
     call_next,
     convert_to_appointment,
     next_up,
+    taken_map,
     turns_taken_today,
     waiting_queue,
 )
@@ -112,6 +113,28 @@ class TurnEntryTests(TestCase):
             turns_taken_today(self.salon, self.staff, YESTERDAY), 1)
         self.assertEqual(turns_taken_today(None, self.staff, TODAY), 0)
         self.assertEqual(turns_taken_today(self.salon, None, TODAY), 0)
+
+    def test_taken_map_matches_the_per_member_reads(self):
+        self._entry("A", assigned_staff=self.staff,
+                    status=TurnEntry.Status.IN_SERVICE)
+        done = self._entry("B", assigned_staff=self.staff,
+                           status=TurnEntry.Status.DONE)
+        self._entry("C", assigned_staff=self.staff2,
+                    status=TurnEntry.Status.DONE)
+        self._entry("Unassigned", status=TurnEntry.Status.DONE)
+        self._entry("Waiting", assigned_staff=self.staff,
+                    status=TurnEntry.Status.WAITING)
+        old = self._entry("Yesterday", assigned_staff=self.staff,
+                          status=TurnEntry.Status.DONE)
+        self._age(old, 1)
+        taken = taken_map(self.salon, TODAY)
+        self.assertEqual(
+            taken[self.staff.pk][0],
+            turns_taken_today(self.salon, self.staff, TODAY))
+        self.assertEqual(taken[self.staff.pk], (2, done.created_at))
+        self.assertEqual(taken[self.staff2.pk][0], 1)
+        self.assertNotIn(None, taken)
+        self.assertEqual(taken_map(None, TODAY), {})
 
 
 class TurnRotationTests(TestCase):
