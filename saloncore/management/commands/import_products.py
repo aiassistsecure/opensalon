@@ -35,6 +35,22 @@ Type-faithful mapping (the importer's fidelity rules):
 Resumable like the other importers: a product whose mapped fields
 already match is counted ``unchanged`` and left alone.
 
+Write path (mirroring ``import_clients``): the salon's stored
+products are preloaded once into an in-memory state map keyed by
+``external_id``, rows are partitioned against that map at memory
+speed, and NEW products are written in batches via base-class
+``QuerySet.bulk_create`` (see ``_flush_products``) with their
+opening StockMovements bulk-written against the read-back rows.
+Changed rows keep the per-row save path. On NEDB the old per-row
+select + insert/save chain — not the write itself — was the
+throughput wall (~3 rows/second on the pilot workstation, and
+silent: no progress output); a long import now prints
+``... N / TOTAL products processed`` every 500 rows. The import
+runs in one transaction, defence-in-depth only: on NEDB
+``transaction.atomic()`` rolls back nothing (DYOR §9.4), so
+correctness there rests on bad rows being skipped/counted and on
+idempotent re-runs healing any partial state, exactly as before.
+
 ``--salon-id`` selects the target salon by primary key instead of
 by name: when given it takes precedence over ``--salon``, the salon
 must already exist (a missing id raises ``CommandError`` and writes
@@ -53,6 +69,8 @@ import json
 from decimal import Decimal, InvalidOperation
 
 from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+from django.db.models.query import QuerySet
 
 from catalog.models import Product, StockMovement
 from saloncore.dry_run import build_dry_run_report
@@ -237,6 +255,69 @@ def _stored_fields(product):
     }
 
 
+# The mapped field names — exactly the keys ``_mapped`` builds
+# and ``_stored_fields`` reads back — used to rebuild a per-row
+# fallback write from a pending instance.
+_PRODUCT_FIELDS = (
+    "name", "sku", "barcode", "price", "active", "brand_name",
+    "category_name", "product_type", "cost_price", "payload",
+)
+
+
+def _flush_products(batch):
+    """Write a batch of new products in one multi-row insert.
+
+    The write is the StrictConstraints guard's own ``super()``
+    write — base-class ``QuerySet.bulk_create`` — called directly,
+    skipping the guard's per-instance ``validate_constraints()``.
+    That skip is caller-validated, not casual (the
+    ``import_clients._flush_clients`` rationale): the caller has
+    already proven what the validation would ask the database, one
+    SELECT per row — every key in the batch was absent from a
+    complete preload of the salon's products, and duplicates within
+    the file are folded into the pending batch before flushing, so
+    no key can collide with the store or with itself. On NEDB that
+    per-row read chain — not the write — was the throughput wall
+    (measured ~3 rows/second end-to-end on the pilot workstation).
+    ``ignore_conflicts=True`` is NOT usable here, for the reason
+    recorded in ``import_clients``: nedbd refuses its
+    ``ON CONFLICT DO NOTHING`` clause verbatim, while the plain
+    multi-row INSERT this path emits is accepted.
+
+    Falls back to per-row writes if the backend refuses the batch,
+    so a backend that cannot take multi-row inserts still imports
+    correctly, just slower. The fallback is idempotent, so a batch
+    that partially applied before failing still heals.
+    """
+    try:
+        QuerySet.bulk_create(Product.objects.all(), batch,
+                             batch_size=200)
+    except Exception:
+        for product in batch:
+            Product.objects.update_or_create(
+                salon=product.salon, external_id=product.external_id,
+                defaults={key: getattr(product, key)
+                          for key in _PRODUCT_FIELDS})
+
+
+def _flush_stock_movements(movements):
+    """Write a batch of opening StockMovements in one insert.
+
+    StockMovement carries no StrictConstraints guard, so the plain
+    manager ``bulk_create`` is the multi-row insert; the per-row
+    fallback keeps the import correct (just slower) on a backend
+    that refuses it.
+    """
+    try:
+        StockMovement.objects.bulk_create(movements, batch_size=200)
+    except Exception:
+        for movement in movements:
+            StockMovement.objects.create(
+                product=movement.product, kind=movement.kind,
+                quantity_delta=movement.quantity_delta,
+                note=movement.note)
+
+
 def _preview_import(records, salon_name, salon=None):
     """Read-only preview twin of the import below (the
     ``import_transactions_csv._count_transaction`` pattern).
@@ -403,81 +484,172 @@ class Command(BaseCommand):
             self.stdout.write(json.dumps(report, indent=2, sort_keys=True))
             return
 
-        if salon_obj is not None:
-            salon = salon_obj
-        else:
-            salon, _ = Salon.objects.get_or_create(name=options["salon"])
         created = updated = unchanged = skipped = stocked = 0
         missing_price = 0
         id_too_long = 0
-        for record in records:
-            if not isinstance(record, dict):
-                skipped += 1
-                continue
-            try:
-                external_id = _checked_id_string(
-                    record.get("productId"), "external_id")
-            except _OverlongId:
-                # TF-6: over-long productId — counted skip naming
-                # the row via skipped_id_too_long, never a sliced
-                # (different) external_id.
-                skipped += 1
-                id_too_long += 1
-                continue
-            except ValueError:
-                # Unstringifiable productId (e.g. dict/list): counted
-                # as skipped, never crashed on, never guessed.
-                skipped += 1
-                continue
-            if not external_id or not record.get("name"):
-                skipped += 1
-                continue
-            try:
-                fields = _mapped(record)
-                on_hand = _stock_quantity(record)
-            except _MissingPrice:
-                # No usable price: counted as skipped (and in its
-                # own skipped_missing_price counter), never
-                # imported as 0.00.
-                skipped += 1
-                missing_price += 1
-                continue
-            except _OverlongId:
-                # TF-6: over-long code/barcode — counted skip under
-                # skipped_id_too_long, never silently truncated.
-                skipped += 1
-                id_too_long += 1
-                continue
-            except ValueError:
-                # Strict-bool failure (e.g. junk "archived"), an
-                # unstringifiable code/barcode, or a non-integer
-                # quantityInStock: counted as skipped, never guessed.
-                skipped += 1
-                continue
-            existing = Product.objects.filter(
-                salon=salon, external_id=external_id
-            ).first()
-            if existing is None:
-                product = Product.objects.create(
-                    salon=salon, external_id=external_id, **fields
-                )
-                created += 1
-                if on_hand > 0:
-                    StockMovement.objects.create(
-                        product=product,
-                        kind=StockMovement.Kind.RECEIVE,
-                        quantity_delta=on_hand,
-                        note="Opening stock from source import",
-                    )
-                    stocked += 1
-                continue
-            if all(getattr(existing, k) == v for k, v in fields.items()):
-                unchanged += 1
-                continue
-            for key, value in fields.items():
-                setattr(existing, key, value)
-            existing.save()
-            updated += 1
+        total = len(records)
+        seen = 0
+        with transaction.atomic():
+            if salon_obj is not None:
+                salon = salon_obj
+            else:
+                salon, _ = Salon.objects.get_or_create(
+                    name=options["salon"])
+            # Preload the salon's stored products once, keyed by
+            # external_id: ``state`` is the simulated mapped-field
+            # state (stored rows first, then what this file lands,
+            # in file order — the writer's own view, exactly as
+            # _preview_import simulates it) and ``stored`` keeps the
+            # live instance behind each stored or just-flushed id
+            # for the changed-row save path. Every per-row decision
+            # below is then a memory-speed comparison instead of a
+            # select per record.
+            state = {}
+            stored = {}
+            for product in Product.objects.filter(salon=salon):
+                state[product.external_id] = _stored_fields(product)
+                stored[product.external_id] = product
+            batch = []
+            pending = {}
+            pending_stock = {}
+
+            def flush_batch():
+                """Bulk-write the pending new products, then their
+                opening stock movements; returns the movement count.
+
+                Movements point at stored rows, so the just-written
+                batch is read back in ONE query keyed by
+                external_id — never trusting bulk_create to hand
+                back pks on every backend — and the movements are
+                bulk-written against those rows.
+                """
+                if not batch:
+                    return 0
+                _flush_products(batch)
+                landed = {
+                    product.external_id: product
+                    for product in Product.objects.filter(
+                        salon=salon,
+                        external_id__in=[
+                            product.external_id for product in batch])
+                }
+                stored.update(landed)
+                movements = []
+                for product in batch:
+                    target = landed.get(product.external_id)
+                    on_hand = pending_stock.get(product.external_id, 0)
+                    if on_hand > 0 and target is not None:
+                        movements.append(StockMovement(
+                            product=target,
+                            kind=StockMovement.Kind.RECEIVE,
+                            quantity_delta=on_hand,
+                            note="Opening stock from source import",
+                        ))
+                if movements:
+                    _flush_stock_movements(movements)
+                batch.clear()
+                pending.clear()
+                pending_stock.clear()
+                return len(movements)
+
+            for record in records:
+                seen += 1
+                if total >= 1000 and seen % 500 == 0:
+                    self.stdout.write(
+                        f"  ... {seen} / {total} products processed")
+                if not isinstance(record, dict):
+                    skipped += 1
+                    continue
+                try:
+                    external_id = _checked_id_string(
+                        record.get("productId"), "external_id")
+                except _OverlongId:
+                    # TF-6: over-long productId — counted skip naming
+                    # the row via skipped_id_too_long, never a sliced
+                    # (different) external_id.
+                    skipped += 1
+                    id_too_long += 1
+                    continue
+                except ValueError:
+                    # Unstringifiable productId (e.g. dict/list):
+                    # counted as skipped, never crashed on, never
+                    # guessed.
+                    skipped += 1
+                    continue
+                if not external_id or not record.get("name"):
+                    skipped += 1
+                    continue
+                try:
+                    fields = _mapped(record)
+                    on_hand = _stock_quantity(record)
+                except _MissingPrice:
+                    # No usable price: counted as skipped (and in its
+                    # own skipped_missing_price counter), never
+                    # imported as 0.00.
+                    skipped += 1
+                    missing_price += 1
+                    continue
+                except _OverlongId:
+                    # TF-6: over-long code/barcode — counted skip
+                    # under skipped_id_too_long, never silently
+                    # truncated.
+                    skipped += 1
+                    id_too_long += 1
+                    continue
+                except ValueError:
+                    # Strict-bool failure (e.g. junk "archived"), an
+                    # unstringifiable code/barcode, or a non-integer
+                    # quantityInStock: counted as skipped, never
+                    # guessed.
+                    skipped += 1
+                    continue
+                current = state.get(external_id)
+                if current is not None and all(
+                        current[k] == v for k, v in fields.items()):
+                    unchanged += 1
+                    continue
+                if current is not None:
+                    prior = pending.get(external_id)
+                    if prior is not None:
+                        # The row's first copy is still sitting in
+                        # the unflushed batch — it does not exist in
+                        # the store yet, so fold this change into the
+                        # pending instance instead of writing. Its
+                        # opening stock stays the first row's,
+                        # exactly as the old writer's already-created
+                        # movement stood when a later row updated.
+                        for key, value in fields.items():
+                            setattr(prior, key, value)
+                    elif external_id in stored:
+                        # Changed rows are rare; they keep the exact
+                        # update-in-place path.
+                        existing = stored[external_id]
+                        for key, value in fields.items():
+                            setattr(existing, key, value)
+                        existing.save()
+                    else:
+                        # Defensive: the state map knows the id but
+                        # no live instance is at hand (the flush
+                        # read-back missed it) — write through the
+                        # keyed path instead of failing the import.
+                        Product.objects.update_or_create(
+                            salon=salon, external_id=external_id,
+                            defaults=fields)
+                    updated += 1
+                else:
+                    # New rows are the bulk of a first import: batch
+                    # them into multi-row inserts instead of paying
+                    # a select+insert round trip per row.
+                    instance = Product(
+                        salon=salon, external_id=external_id, **fields)
+                    batch.append(instance)
+                    pending[external_id] = instance
+                    pending_stock[external_id] = on_hand
+                    created += 1
+                    if len(batch) >= 200:
+                        stocked += flush_batch()
+                state[external_id] = fields
+            stocked += flush_batch()
 
         # Summary note: rows with no usable price are counted in
         # BOTH 'skipped' and 'skipped_missing_price' and are never

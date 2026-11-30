@@ -566,3 +566,107 @@ class ImportProductsImportSummaryTests(TestCase):
             "skipped_missing_price": 1, "skipped_id_too_long": 1,
             "opening_stock_movements": 0, "total": 3,
         })
+
+
+class ImportProductsBulkWriteTests(TestCase):
+    """The bulk write path (preload + batched bulk_create, mirroring
+    import_clients): batch boundaries, in-file duplicates folded
+    into the pending batch, update-in-place for changed rows, and
+    progress lines on long imports. Counters and stored results
+    must match the old per-row writer exactly."""
+
+    def _run(self, records, salon="Bulk Salon"):
+        fh = tempfile.NamedTemporaryFile(
+            "w", suffix=".json", delete=False)
+        json.dump(records, fh)
+        fh.close()
+        out = StringIO()
+        call_command(
+            "import_products", fh.name, "--salon", salon, stdout=out)
+        return out.getvalue()
+
+    @staticmethod
+    def _summary(out):
+        lines = [ln for ln in out.splitlines()
+                 if ln.startswith("IMPORT_SUMMARY ")]
+        assert len(lines) == 1, lines
+        return json.loads(lines[0][len("IMPORT_SUMMARY "):])
+
+    @staticmethod
+    def _row(pid, **overrides):
+        row = {"productId": pid, "name": f"Product {pid}",
+               "code": "", "barcode": "", "price": 10.0,
+               "reorderCost": None, "brandName": "Aveda",
+               "categoryName": "Hair Care", "type": "RETAIL",
+               "archived": False, "quantityInStock": 0}
+        row.update(overrides)
+        return row
+
+    def test_batch_boundary_creates_and_stocks(self):
+        # 250 new products cross the 200-row flush boundary; every
+        # third one carries opening stock.
+        records = [
+            self._row(f"p-{i}", quantityInStock=4 if i % 3 == 0 else 0)
+            for i in range(250)
+        ]
+        summary = self._summary(self._run(records))
+        self.assertEqual(summary["created"], 250)
+        self.assertEqual(summary["opening_stock_movements"], 84)
+        self.assertEqual(Product.objects.count(), 250)
+        self.assertEqual(StockMovement.objects.count(), 84)
+        stocked = Product.objects.get(external_id="p-3")
+        self.assertEqual(stocked.current_stock, 4)
+        # Re-run pays memory-speed skips: all unchanged, no restock.
+        summary = self._summary(self._run(records))
+        self.assertEqual(summary["created"], 0)
+        self.assertEqual(summary["unchanged"], 250)
+        self.assertEqual(summary["opening_stock_movements"], 0)
+        self.assertEqual(StockMovement.objects.count(), 84)
+
+    def test_duplicate_row_in_file_folds_into_pending(self):
+        # The old writer created on row 1 and updated in place on
+        # row 2, keeping row 1's opening movement. The fold into
+        # the pending batch must land identically.
+        out = self._run([
+            self._row("p-dup", price=10.0, quantityInStock=6),
+            self._row("p-dup", price=12.5, quantityInStock=9),
+        ])
+        summary = self._summary(out)
+        self.assertEqual(summary["created"], 1)
+        self.assertEqual(summary["updated"], 1)
+        self.assertEqual(summary["opening_stock_movements"], 1)
+        product = Product.objects.get(external_id="p-dup")
+        self.assertEqual(product.price, Decimal("12.50"))
+        self.assertEqual(product.current_stock, 6)
+        self.assertEqual(StockMovement.objects.count(), 1)
+
+    def test_duplicate_row_in_file_identical_counts_unchanged(self):
+        out = self._run([
+            self._row("p-same", quantityInStock=3),
+            self._row("p-same", quantityInStock=3),
+        ])
+        summary = self._summary(out)
+        self.assertEqual(summary["created"], 1)
+        self.assertEqual(summary["unchanged"], 1)
+        self.assertEqual(summary["opening_stock_movements"], 1)
+        self.assertEqual(
+            Product.objects.get(external_id="p-same").current_stock, 3)
+
+    def test_changed_stored_product_updates_in_place(self):
+        self._run([self._row("p-1", price=10.0, quantityInStock=6)])
+        out = self._run([self._row("p-1", price=12.0, quantityInStock=6)])
+        summary = self._summary(out)
+        self.assertEqual(summary["created"], 0)
+        self.assertEqual(summary["updated"], 1)
+        self.assertEqual(summary["opening_stock_movements"], 0)
+        self.assertEqual(Product.objects.count(), 1)
+        product = Product.objects.get(external_id="p-1")
+        self.assertEqual(product.price, Decimal("12.00"))
+        self.assertEqual(product.current_stock, 6)
+
+    def test_progress_lines_for_long_import(self):
+        records = [self._row(f"p-{i}") for i in range(1001)]
+        out = self._run(records)
+        self.assertIn("  ... 500 / 1001 products processed", out)
+        self.assertIn("  ... 1000 / 1001 products processed", out)
+        self.assertEqual(self._summary(out)["created"], 1001)
