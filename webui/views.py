@@ -1705,6 +1705,18 @@ def _do_checkout(appt, payload):
     refused cleanly when the code is foreign, spent, or
     exhausted, applied up to what is still due after deposits,
     and recorded as its own ``gift_card`` tender on the sale.
+
+    A package session (``client_package_id``) is the third
+    shape of held value, through :mod:`checkout.packages`: the
+    client's bundle for this appointment's service, validated
+    before any sale exists (foreign, another client's, another
+    service's, or exhausted all refuse cleanly), settling this
+    appointment's service line in full as its own ``package``
+    tender. A membership the client holds (``apply_membership``)
+    is not held value but a recorded discount: each service
+    line it covers carries its percent as the line's ordinary
+    ``discount_amount``, computed by the same module — no
+    parallel discount path.
     """
     from catalog.models import Product, StockMovement
     from checkout.deposits import (
@@ -1716,6 +1728,11 @@ def _do_checkout(appt, payload):
         apply_gift_card,
         card_refusal,
         lookup_card,
+    )
+    from checkout.packages import (
+        apply_package_session,
+        membership_discount,
+        package_refusal,
     )
     from checkout.godaddy import begin_godaddy_payment
     from checkout.models import Payment, Sale, SaleItem
@@ -1739,6 +1756,31 @@ def _do_checkout(appt, payload):
         # same clean way as every other checkout refusal.
         gift_card, lookup_error = lookup_card(salon, gift_code)
         refusal = lookup_error or card_refusal(gift_card, gift_code)
+        if refusal:
+            return refusal, None, None
+    bundle = None
+    bundle_id = payload.get("client_package_id")
+    if bundle_id:
+        # A package session is this salon's own liability too:
+        # the bundle must be this client's, for this
+        # appointment's service, with a session left — refused
+        # here, before any sale exists, like the gift card.
+        from checkout.models import ClientPackage
+
+        try:
+            bundle_pk = int(bundle_id)
+        except (TypeError, ValueError):
+            return "no such package for this client", None, None
+        bundle = (
+            ClientPackage.objects.filter(
+                pk=bundle_pk, package__salon=salon
+            )
+            .select_related("package", "package__service")
+            .first()
+        )
+        refusal = package_refusal(
+            bundle, client=appt.client, service=appt.service
+        )
         if refusal:
             return refusal, None, None
     visit = _visit_for(appt)
@@ -1773,15 +1815,35 @@ def _do_checkout(appt, payload):
             return "no such product", None, None
         product_lines.append((product, qty))
     sale = Sale.objects.create(salon=salon, client=appt.client)
+    want_membership = bool(payload.get("apply_membership"))
+    appt_line_total = Decimal("0")
     for a, amount in service_lines:
+        description = a.service.name if a.service else a.service_name
+        discount = Decimal("0")
+        if want_membership:
+            membership, discount = membership_discount(
+                appt.client, a.service, amount
+            )
+            if discount > 0:
+                percent = membership.template.discount_percent
+                percent_label = (
+                    str(int(percent)) if percent == int(percent)
+                    else str(percent.normalize())
+                )
+                description = (
+                    f"{description} (membership −{percent_label}%)"
+                )
         SaleItem.objects.create(
             sale=sale,
             kind=SaleItem.Kind.SERVICE,
             service=a.service,
-            description=a.service.name if a.service else a.service_name,
+            description=description,
             unit_price=amount,
             quantity=1,
+            discount_amount=discount,
         )
+        if a.pk == appt.pk:
+            appt_line_total = amount - discount
     for product, qty in product_lines:
         SaleItem.objects.create(
             sale=sale,
@@ -1804,6 +1866,15 @@ def _do_checkout(appt, payload):
         else Decimal("0")
     )
     due -= gift_applied
+    # A package session settles this appointment's service line
+    # in full — the line's total after any membership discount —
+    # as its own tender, like the other held value above. It is
+    # capped at what is still due, so held value of two kinds
+    # can never over-tender one sale.
+    package_applied = (
+        min(appt_line_total, due) if bundle is not None else Decimal("0")
+    )
+    due -= package_applied
     if method == "godaddy" and due > 0:
         try:
             pending = begin_godaddy_payment(sale, amount=due)
@@ -1812,6 +1883,10 @@ def _do_checkout(appt, payload):
             return str(exc), None, None
         if gift_applied > 0:
             apply_gift_card(sale, gift_card, gift_applied)
+        if package_applied > 0:
+            apply_package_session(
+                sale, bundle, package_applied, appointment=appt
+            )
         if deposit_applied > 0:
             # The ticket awaits only the remainder; the deposits
             # reserve against it and settle with its charge.
@@ -1827,6 +1902,10 @@ def _do_checkout(appt, payload):
         apply_deposits(sale, visit, deposit_applied)
     if gift_applied > 0:
         apply_gift_card(sale, gift_card, gift_applied)
+    if package_applied > 0:
+        apply_package_session(
+            sale, bundle, package_applied, appointment=appt
+        )
     if due > 0:
         Payment.objects.create(
             sale=sale,
@@ -1878,9 +1957,11 @@ def day_book_checkout(request):
         return JsonResponse({"ok": False, "error": error}, status=400)
     from checkout.deposits import deposit_amounts_for_sale
     from checkout.giftcards import gift_card_amount_for_sale
+    from checkout.packages import package_amount_for_sale
 
     applied, reserved = deposit_amounts_for_sale(sale)
     gift_applied = gift_card_amount_for_sale(sale)
+    package_applied = package_amount_for_sale(sale)
     if pending is not None:
         # Awaiting GoDaddy: the ticket is recorded, the charge is
         # not. The answer carries the exact amount the desk keys
@@ -1907,11 +1988,15 @@ def day_book_checkout(request):
                 "gift_card_applied_label": (
                     _price_label(gift_applied) if gift_applied else ""
                 ),
+                "package_applied": str(package_applied),
+                "package_applied_label": (
+                    _price_label(package_applied) if package_applied else ""
+                ),
                 "client_email": sale.client.email if sale.client_id else "",
             }
         )
     receipt = getattr(sale, "receipt", None)
-    amount_due = sale.total - applied - gift_applied
+    amount_due = sale.total - applied - gift_applied - package_applied
     return JsonResponse(
         {
             "ok": True,
@@ -1925,6 +2010,10 @@ def day_book_checkout(request):
             "gift_card_applied": str(gift_applied),
             "gift_card_applied_label": (
                 _price_label(gift_applied) if gift_applied else ""
+            ),
+            "package_applied": str(package_applied),
+            "package_applied_label": (
+                _price_label(package_applied) if package_applied else ""
             ),
             "amount_due": str(amount_due),
             "amount_due_label": _price_label(amount_due),
@@ -1964,6 +2053,65 @@ def day_book_gift_card(request):
             "balance": str(balance),
             "balance_label": _price_label(balance),
             "recipient_name": card.recipient_name,
+        }
+    )
+
+
+def day_book_client_holdings(request):
+    """A client's held packages and membership, for the desk.
+
+    Salon-scoped, like every till read: the client's spendable
+    bundles (sessions remaining computed from the redemption
+    ledger, never stored) and their live membership with its
+    discount — what checkout can apply for this guest, visible
+    before the desk settles the visit. The spending itself is
+    checkout's law (:func:`_do_checkout`, through
+    ``checkout.packages``).
+    """
+    from checkout.packages import active_memberships, spendable_packages
+    from clients.models import Client
+
+    salon = _first_salon()
+    try:
+        client_pk = int(request.GET.get("client_id") or "")
+    except ValueError:
+        client_pk = None
+    client = (
+        Client.objects.filter(pk=client_pk, salon=salon).first()
+        if salon is not None and client_pk is not None
+        else None
+    )
+    if client is None:
+        return JsonResponse(
+            {"ok": False, "error": "no such client"}, status=404
+        )
+    packages = [
+        {
+            "id": bundle.pk,
+            "name": bundle.package.name,
+            "service_id": bundle.package.service_id,
+            "service_name": bundle.package.service.name,
+            "sessions_total": bundle.sessions_total,
+            "sessions_remaining": bundle.sessions_remaining(),
+            "status": bundle.status,
+        }
+        for bundle in spendable_packages(client)
+    ]
+    memberships = [
+        {
+            "id": membership.pk,
+            "name": membership.template.name,
+            "discount_percent": str(membership.template.discount_percent),
+            "ends_at": membership.ends_at.isoformat(),
+        }
+        for membership in active_memberships(client)
+    ]
+    return JsonResponse(
+        {
+            "ok": True,
+            "client_id": client.pk,
+            "packages": packages,
+            "memberships": memberships,
         }
     )
 
@@ -4583,11 +4731,17 @@ def pos(request):
             run_cashup(salon, day_start, timezone.now())
         elif request.POST.get("action") == "gift_card_sale":
             _pos_sell_gift_card(request, salon)
+        elif request.POST.get("action") == "package_sale":
+            _pos_sell_package(request, salon)
+        elif request.POST.get("action") == "membership_sale":
+            _pos_sell_membership(request, salon)
         return redirect("webui:pos")
 
     tender_rows, day_total = [], Decimal("0")
     sales_rows, cashups = [], []
     gift_card_rows = []
+    package_rows, membership_rows = [], []
+    package_options, membership_options, client_options = [], [], []
     if salon is not None:
         labels = dict(Payment.Method.choices)
         totals = compute_tender_totals(salon, day_start, timezone.now())
@@ -4650,6 +4804,40 @@ def pos(request):
                     "status_label": card.get_status_display(),
                 }
             )
+        from checkout.models import ClientMembership, ClientPackage
+
+        package_options = list(
+            salon.packages.filter(active=True).select_related("service")
+        )
+        membership_options = list(
+            salon.membership_templates.filter(active=True)
+        )
+        client_options = list(
+            salon.clients.filter(active=True).order_by(
+                "last_name", "first_name"
+            )
+        )
+        for bundle in (
+            ClientPackage.objects.filter(package__salon=salon)
+            .select_related("package", "client")[:8]
+        ):
+            package_rows.append(
+                {
+                    "bundle": bundle,
+                    "remaining": bundle.sessions_remaining(),
+                    "status_label": bundle.get_status_display(),
+                }
+            )
+        for membership in (
+            ClientMembership.objects.filter(template__salon=salon)
+            .select_related("template", "client")[:8]
+        ):
+            membership_rows.append(
+                {
+                    "membership": membership,
+                    "status_label": membership.status(),
+                }
+            )
     return render(
         request,
         "webui/pos.html",
@@ -4662,6 +4850,11 @@ def pos(request):
             "sales_rows": sales_rows,
             "cashups": cashups,
             "gift_card_rows": gift_card_rows,
+            "package_rows": package_rows,
+            "membership_rows": membership_rows,
+            "package_options": package_options,
+            "membership_options": membership_options,
+            "client_options": client_options,
         },
     )
 
@@ -4696,6 +4889,68 @@ def _pos_sell_gift_card(request, salon):
             amount,
             recipient_name=request.POST.get("recipient", ""),
         )
+        complete_sale(sale, provider_cls())
+    except ValueError:
+        pass  # a guard refused; nothing was settled
+
+
+def _pos_sell_package(request, salon):
+    """Sell a package from the till: a one-line sale, settled
+    by the purchaser's tender, holding a bundle for the client.
+
+    The gift-card shape, through :func:`checkout.packages.sell_package`
+    for the line and the bundle, then ``complete_sale``. A bad
+    package, client, or tender simply sells nothing.
+    """
+    from checkout.packages import sell_package
+    from checkout.payments import CashProvider, ExternalTenderProvider
+    from checkout.sales import complete_sale, create_sale
+    from clients.models import Client
+
+    providers = {"cash": CashProvider, "external": ExternalTenderProvider}
+    provider_cls = providers.get(request.POST.get("tender", "cash"))
+    package = salon.packages.filter(
+        pk=request.POST.get("package"), active=True
+    ).first()
+    client = Client.objects.filter(
+        pk=request.POST.get("client"), salon=salon, active=True
+    ).first()
+    if provider_cls is None or package is None or client is None:
+        return
+    sale = create_sale(salon, client=client)
+    try:
+        sell_package(sale, package, client)
+        complete_sale(sale, provider_cls())
+    except ValueError:
+        pass  # a guard refused; nothing was settled
+
+
+def _pos_sell_membership(request, salon):
+    """Sell a membership from the till: a one-line sale, settled
+    by the purchaser's tender, holding a term for the client.
+
+    The package shape, through
+    :func:`checkout.packages.sell_membership`. A bad template,
+    client, or tender simply sells nothing.
+    """
+    from checkout.packages import sell_membership
+    from checkout.payments import CashProvider, ExternalTenderProvider
+    from checkout.sales import complete_sale, create_sale
+    from clients.models import Client
+
+    providers = {"cash": CashProvider, "external": ExternalTenderProvider}
+    provider_cls = providers.get(request.POST.get("tender", "cash"))
+    template = salon.membership_templates.filter(
+        pk=request.POST.get("template"), active=True
+    ).first()
+    client = Client.objects.filter(
+        pk=request.POST.get("client"), salon=salon, active=True
+    ).first()
+    if provider_cls is None or template is None or client is None:
+        return
+    sale = create_sale(salon, client=client)
+    try:
+        sell_membership(sale, template, client)
         complete_sale(sale, provider_cls())
     except ValueError:
         pass  # a guard refused; nothing was settled

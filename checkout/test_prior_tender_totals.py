@@ -107,7 +107,7 @@ class PriorTenderTotalsTests(TestCase):
                          {"cash": Decimal("0.00"), "external": Decimal("0.00"),
                          "godaddy": Decimal("0.00"),
                          "deposit": Decimal("0.00"),
-                         "gift_card": Decimal("0.00")})
+                         "gift_card": Decimal("0.00"), "package": Decimal("0.00")})
         self.assertEqual(result.current_total, Decimal("999.00"))
         for entry in result.entries:
             self.assertIsNone(entry.percent_change)

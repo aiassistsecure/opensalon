@@ -1,6 +1,7 @@
 from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import models
+from django.utils import timezone
 
 from catalog.models import Product
 from clients.models import Client
@@ -132,6 +133,8 @@ class SaleItem(StrictConstraints):
         PRODUCT = "product", "Product"
         SERIES = "series", "Series"
         GIFT_CARD = "gift_card", "Gift card"
+        PACKAGE = "package", "Package"
+        MEMBERSHIP = "membership", "Membership"
 
     sale = models.ForeignKey(
         Sale, on_delete=models.CASCADE, related_name="items"
@@ -197,6 +200,7 @@ class Payment(models.Model):
         GODADDY = "godaddy", "GoDaddy"
         DEPOSIT = "deposit", "Deposit"
         GIFT_CARD = "gift_card", "Gift card"
+        PACKAGE = "package", "Package"
 
     class Status(models.TextChoices):
         PENDING = "pending", "Pending"
@@ -820,3 +824,307 @@ class DepositApplication(StrictConstraints):
             f"Deposit #{self.deposit_id} application — {self.amount} "
             f"({self.status})"
         )
+
+
+class Package(StrictConstraints):
+    """A prepaid session bundle a salon defines and sells.
+
+    The definition only: ``sessions`` visits of one ``service``
+    for ``price``, sold as one line at the till. What a client
+    actually holds is :class:`ClientPackage`. Selling a package
+    is a liability, not income — its sale line carries the
+    ``package`` kind, which sits outside the service/retail/
+    series gross split exactly as gift-card lines do.
+    """
+
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="packages"
+    )
+    name = models.CharField(max_length=200)
+    service = models.ForeignKey(
+        Service, on_delete=models.CASCADE, related_name="packages"
+    )
+    sessions = models.PositiveIntegerField()
+    price = models.DecimalField(max_digits=10, decimal_places=2)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(price__gte=0),
+                name="package_price_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(sessions__gte=1),
+                name="package_sessions_positive",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} — {self.sessions} x {self.service} ({self.price})"
+
+
+class ClientPackage(StrictConstraints):
+    """One client's held package: sessions bought, sessions left.
+
+    Sessions remaining is never a stored counter: it is
+    ``sessions_total`` (the snapshot taken at purchase) less the
+    count of this bundle's :class:`PackageRedemption` rows, the
+    same computed-ledger law as :meth:`GiftCard.balance`.
+    ``status`` is the derived headline — active until the
+    redemptions reach the total, then exhausted; cancelled is
+    the desk's own word and wins over both — refreshed by the
+    writers in :mod:`checkout.packages` whenever a session is
+    spent.
+    """
+
+    class Status(models.TextChoices):
+        ACTIVE = "active", "Active"
+        EXHAUSTED = "exhausted", "Exhausted"
+        CANCELLED = "cancelled", "Cancelled"
+
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="packages"
+    )
+    package = models.ForeignKey(
+        Package, on_delete=models.CASCADE, related_name="client_packages"
+    )
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="client_packages",
+    )
+    sessions_total = models.PositiveIntegerField()
+    purchased_at = models.DateTimeField(default=timezone.now)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.ACTIVE
+    )
+
+    class Meta:
+        ordering = ["-purchased_at", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(sessions_total__gte=1),
+                name="clientpackage_sessions_total_positive",
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.package.name} — {self.client} "
+            f"({self.sessions_remaining()}/{self.sessions_total} left)"
+        )
+
+    def sessions_used(self):
+        """Sessions spent so far: the redemption row count."""
+        if self.pk is None:
+            return 0
+        return self.redemptions.count()
+
+    def sessions_remaining(self):
+        """Sessions still spendable: total less redemptions."""
+        return self.sessions_total - self.sessions_used()
+
+    def refresh_status(self):
+        """Re-derive ``status`` from the redemption ledger."""
+        if self.status == self.Status.CANCELLED:
+            return self
+        target = (
+            self.Status.EXHAUSTED
+            if self.sessions_remaining() <= 0
+            else self.Status.ACTIVE
+        )
+        if self.status != target:
+            self.status = target
+            self.save(update_fields=["status"])
+        return self
+
+
+class PackageRedemption(StrictConstraints):
+    """One package session spent against one sale, append-only.
+
+    The redemption is the bundle's spending record: which sale
+    the session settled, which appointment it belonged to, and
+    the :class:`Payment` (tender ``package``) that carries it in
+    the sale's payment story — the :class:`DepositApplication`
+    pattern for prepaid value. Exactly-once is structural: the
+    (client_package, sale) pair is unique, so the same bundle
+    can never settle the same sale twice.
+    """
+
+    client_package = models.ForeignKey(
+        ClientPackage, on_delete=models.CASCADE, related_name="redemptions"
+    )
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="package_redemptions",
+    )
+    appointment = models.ForeignKey(
+        "bookings.Appointment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="package_redemptions",
+    )
+    payment = models.ForeignKey(
+        Payment,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="package_redemptions",
+    )
+    redeemed_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["client_package", "sale"],
+                condition=models.Q(sale__isnull=False),
+                name="packageredemption_once_per_sale",
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"Package session — {self.client_package} "
+            f"on sale #{self.sale_id}"
+        )
+
+
+class MembershipTemplate(StrictConstraints):
+    """A membership a salon defines and sells: term + discount.
+
+    For ``price``, a member holds ``discount_percent`` off for
+    ``duration_days`` from purchase. The discount reaches every
+    service when ``services`` is empty, or only the chosen set
+    when rows exist — one fact, read by :meth:`covers`, never
+    re-derived in a view.
+    """
+
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="membership_templates"
+    )
+    name = models.CharField(max_length=200)
+    price = models.DecimalField(max_digits=10, decimal_places=2)
+    duration_days = models.PositiveIntegerField()
+    discount_percent = models.DecimalField(max_digits=5, decimal_places=2)
+    services = models.ManyToManyField(
+        Service, blank=True, related_name="membership_templates"
+    )
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(price__gte=0),
+                name="membershiptemplate_price_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(duration_days__gte=1),
+                name="membershiptemplate_duration_positive",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(discount_percent__gte=0)
+                & models.Q(discount_percent__lte=100),
+                name="membershiptemplate_discount_percent_range",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.name} — {self.discount_percent}% off "
+            f"for {self.duration_days} days ({self.price})"
+        )
+
+    def covers(self, service):
+        """Whether this membership's discount reaches ``service``.
+
+        No chosen services means every service; a chosen set is
+        the whole truth, exactly like the capability matrix.
+        """
+        if service is None:
+            return False
+        if self.pk is None:
+            return True
+        chosen = list(self.services.all())
+        if not chosen:
+            return True
+        return any(s.pk == service.pk for s in chosen)
+
+
+class ClientMembership(StrictConstraints):
+    """One client's held membership: a window and a discount.
+
+    ``ends_at`` is ``starts_at + template.duration_days``,
+    snapshotted at purchase so a later template edit never
+    rewrites a sold term. Whether the membership is live is
+    computed from the dates plus the ``cancelled`` flag —
+    :meth:`is_active` — never a stored status that can drift.
+    """
+
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="memberships"
+    )
+    template = models.ForeignKey(
+        MembershipTemplate,
+        on_delete=models.CASCADE,
+        related_name="client_memberships",
+    )
+    sale = models.ForeignKey(
+        Sale,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="client_memberships",
+    )
+    starts_at = models.DateTimeField()
+    ends_at = models.DateTimeField()
+    cancelled = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-starts_at", "-id"]
+
+    def __str__(self):
+        return f"{self.template.name} — {self.client} ({self.status()})"
+
+    def is_active(self, at=None):
+        """Live at ``at`` (default now): in window, not cancelled."""
+        at = at or timezone.now()
+        return (
+            not self.cancelled
+            and self.starts_at <= at < self.ends_at
+        )
+
+    def status(self, at=None):
+        """The computed headline: cancelled / scheduled / active / expired."""
+        at = at or timezone.now()
+        if self.cancelled:
+            return "cancelled"
+        if at < self.starts_at:
+            return "scheduled"
+        if at >= self.ends_at:
+            return "expired"
+        return "active"
+
+    def discount_for(self, service, at=None):
+        """This membership's percent off ``service`` at ``at``.
+
+        Zero when the membership is not live then, or its
+        template does not cover the service.
+        """
+        if not self.is_active(at):
+            return Decimal("0")
+        if not self.template.covers(service):
+            return Decimal("0")
+        return self.template.discount_percent

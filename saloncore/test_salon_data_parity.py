@@ -19,7 +19,8 @@ Documented one-sided keys, by design:
 - Bundle-only ``*_external_id`` link columns (staff_services,
   roster, shift overrides, appointments, attendance, stock
   movements, price changes, breaks, notifications, sales, sale
-  items): the bundle is the restore format, so it carries the
+  items, packages, client packages, package redemptions,
+  membership templates, client memberships): the bundle is the restore format, so it carries the
   source-system ids needed to re-anchor rows; standalone exports
   identify the same links by internal id plus display name.
 - Bundle-only staff ``pin`` / ``email``: the bundle is the
@@ -69,7 +70,26 @@ from catalog.export import export_products
 from catalog.models import Product, StockMovement
 from catalog.movement_export import export_movements
 from checkout.cashup_export import export_cashups
-from checkout.models import Cashup, Payment, Receipt, Refund, Sale, SaleItem
+from checkout.models import (
+    Cashup,
+    ClientMembership,
+    ClientPackage,
+    MembershipTemplate,
+    Package,
+    PackageRedemption,
+    Payment,
+    Receipt,
+    Refund,
+    Sale,
+    SaleItem,
+)
+from checkout.package_export import (
+    export_client_memberships,
+    export_client_packages,
+    export_membership_templates,
+    export_package_redemptions,
+    export_packages,
+)
 from checkout.payment_export import export_payments
 from checkout.receipt_export import export_receipts
 from checkout.refund_export import export_refunds
@@ -261,6 +281,28 @@ class SalonDataParityTests(TestCase):
         self.notification = StaffNotification.objects.create(
             staff_member=self.staff, appointment=self.appt,
             kind="arrived")
+        self.package = Package.objects.create(
+            salon=self.salon, name="Cut Five", service=self.service,
+            sessions=5, price=Decimal("340.00"))
+        self.client_package = ClientPackage.objects.create(
+            client=self.client, package=self.package, sale=self.sale,
+            sessions_total=5,
+            purchased_at=datetime(2026, 10, 3, 9, 0, tzinfo=UTC),
+            status=ClientPackage.Status.ACTIVE)
+        self.redemption = PackageRedemption.objects.create(
+            client_package=self.client_package, sale=self.sale,
+            appointment=self.appt, payment=self.payment,
+            redeemed_at=datetime(2026, 10, 3, 10, 0, tzinfo=UTC))
+        self.template = MembershipTemplate.objects.create(
+            salon=self.salon, name="Color Club",
+            price=Decimal("99.00"), duration_days=90,
+            discount_percent=Decimal("15.00"))
+        self.template.services.set([self.service])
+        self.client_membership = ClientMembership.objects.create(
+            client=self.client, template=self.template,
+            sale=self.sale,
+            starts_at=datetime(2026, 10, 3, 9, 0, tzinfo=UTC),
+            ends_at=datetime(2027, 1, 1, 9, 0, tzinfo=UTC))
         self.data = self.run_bundle()
 
     def run_bundle(self):
@@ -454,11 +496,35 @@ class SalonDataParityTests(TestCase):
                    "created_at", "seen_at"),
              ("staff_member_external_id", "appointment_external_id"),
              ("salon_id", "staff_name")),
+            ("packages", self.package, export_packages(s), "id",
+             ident("id", "salon_id", "name", "service_id", "sessions",
+                   "price", "active"),
+             ("service_external_id",), ()),
+            ("client_packages", self.client_package,
+             export_client_packages(s), "id",
+             ident("id", "client_id", "package_id", "sale_id",
+                   "sessions_total", "purchased_at", "status"),
+             ("client_external_id",), ("salon_id",)),
+            ("package_redemptions", self.redemption,
+             export_package_redemptions(s), "id",
+             ident("id", "client_package_id", "sale_id",
+                   "appointment_id", "redeemed_at"),
+             ("appointment_external_id",), ("salon_id",)),
+            ("membership_templates", self.template,
+             export_membership_templates(s), "id",
+             ident("id", "salon_id", "name", "price", "duration_days",
+                   "discount_percent", "service_ids", "active"),
+             ("service_external_ids",), ()),
+            ("client_memberships", self.client_membership,
+             export_client_memberships(s), "id",
+             ident("id", "client_id", "template_id", "sale_id",
+                   "starts_at", "ends_at", "cancelled"),
+             ("client_external_id",), ("salon_id",)),
         ]
 
     def test_every_bundle_section_is_accounted_for(self):
         sections = set(self.data) - {"counts"}
-        self.assertEqual(len(sections), 28)
+        self.assertEqual(len(sections), 33)
         covered = {spec[0] for spec in self.specs()}
         self.assertEqual(sections, covered | NO_STANDALONE)
         for section in sections:
