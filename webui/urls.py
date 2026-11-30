@@ -32,6 +32,8 @@ urlpatterns = [
         name="daybook_break_remove",
     ),
     path("daybook/checkout/", views.day_book_checkout, name="daybook_checkout"),
+    path("daybook/turns/call-next/", views.day_book_turn_call_next, name="daybook_turn_call_next"),
+    path("daybook/turns/<int:entry_id>/action/", views.day_book_turn_action, name="daybook_turn_action"),
     path("clock/status/", views.clock_status, name="clock_status"),
     path("signin/", views.sign_in, name="sign_in"),
     path("signin/pin/", views.sign_in_pin, name="sign_in_pin"),

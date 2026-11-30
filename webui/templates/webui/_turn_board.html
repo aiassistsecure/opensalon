@@ -1,0 +1,52 @@
+<section class="turnboard" aria-label="Walk-in turn board">
+  <div class="turnboard-head">
+    <div class="turnboard-title">FREE TURN <span class="turnboard-sub">Walk-in board</span></div>
+    <form method="post" action="{% url 'webui:daybook_turn_call_next' %}">{% csrf_token %}
+      <button type="submit" class="btn-grad" {% if not turn_board.waiting %}disabled{% endif %}>Call next{% if turn_board.next_up_name %} · {{ turn_board.next_up_name }}{% endif %}</button>
+    </form>
+  </div>
+
+  <div class="turnboard-cols">
+    <div class="turnboard-queue">
+      <div class="turnboard-k">Waiting · {{ turn_board.waiting|length }}</div>
+      {% for row in turn_board.waiting %}
+      <div class="turn-row">
+        <span class="turn-pos">{{ forloop.counter }}</span>
+        <span class="turn-guest">{{ row.entry.guest_name }}</span>
+        <span class="turn-meta">{% if row.service_name %}{{ row.service_name }}{% else %}Any service{% endif %}{% if row.requested_name %} · asked for {{ row.requested_name }}{% endif %} · {{ row.arrived_label }}</span>
+        <span class="turn-actions">
+          {% for a in row.actions %}<form method="post" action="{% url 'webui:daybook_turn_action' row.entry.pk %}">{% csrf_token %}<input type="hidden" name="action" value="{{ a.key }}"><button type="submit" class="btn-ghost turn-btn">{{ a.label }}</button></form>{% endfor %}
+        </span>
+      </div>
+      {% empty %}
+      <p class="turn-empty">No walk-ins waiting.</p>
+      {% endfor %}
+
+      {% if turn_board.floor %}
+      <div class="turnboard-k">Called &amp; in service</div>
+      {% for row in turn_board.floor %}
+      <div class="turn-row">
+        <span class="pill pill-turn">{{ row.status_label }}</span>
+        <span class="turn-guest">{{ row.entry.guest_name }}</span>
+        <span class="turn-meta">{% if row.service_name %}{{ row.service_name }}{% endif %}{% if row.assigned_name %} · with {{ row.assigned_name }}{% endif %}</span>
+        <span class="turn-actions">
+          {% for a in row.actions %}<form method="post" action="{% url 'webui:daybook_turn_action' row.entry.pk %}">{% csrf_token %}<input type="hidden" name="action" value="{{ a.key }}"><button type="submit" class="btn-ghost turn-btn">{{ a.label }}</button></form>{% endfor %}
+        </span>
+      </div>
+      {% endfor %}
+      {% endif %}
+    </div>
+
+    <div class="turnboard-fair">
+      <div class="turnboard-k">Turns taken today</div>
+      {% for c in turn_board.counters %}
+      <div class="turn-count{% if c.is_next %} next{% endif %}">
+        <span class="turn-count-name">{{ c.member.display_name }}{% if c.is_next %} <span class="turn-next-tag">next up</span>{% endif %}</span>
+        <span class="turn-count-v">{{ c.taken }}</span>
+      </div>
+      {% empty %}
+      <p class="turn-empty">Nobody is rostered today.</p>
+      {% endfor %}
+    </div>
+  </div>
+</section>

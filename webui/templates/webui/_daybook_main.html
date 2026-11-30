@@ -81,6 +81,8 @@
       {% if not has_blocks %}<div class="empty-card"><div class="empty-title">No appointments on the book</div><p class="empty-sub">Nothing is booked for this day{% if cat_filter or status_filter %} with the current filters{% endif %}.</p></div>{% endif %}
     </section>
 
+    {% if turn_board %}{% include "webui/_turn_board.html" %}{% endif %}
+
     <section class="intelbar">
       <div class="intel-title">Daybook Intelligence <span class="live"><span class="live-dot"></span>Live</span> <span class="shadow-state" id="shadowState" title="The embedded NEDB shadow store in this tab: the week's mirror plus the journal of local edits"></span></div>
       <div class="intel-stats">

@@ -29,7 +29,7 @@ from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError
 from django.db.models import Count, Max, Min, Q
-from django.http import JsonResponse
+from django.http import HttpResponseNotFound, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
@@ -38,7 +38,14 @@ from django.views.decorators.http import require_POST
 
 from bookings.availability import _tz
 from bookings.daybook import blocks_for_day as feed_blocks_for_day
-from bookings.models import Appointment, AppointmentNote, Break
+from bookings.models import Appointment, AppointmentNote, Break, TurnEntry
+from bookings.turns import (
+    call_next,
+    eligible_staff,
+    next_up,
+    turns_taken_today,
+    waiting_queue,
+)
 from clients.models import Client, ClientNote
 from saloncore.models import Salon, Service, ServiceCategory, ServicePrice, StaffLevel
 from team.models import (
@@ -914,9 +921,14 @@ def _day_book_context(request, *, light=False, kit=None):
             for c in staff
         )
 
+    turn_board = None
+    if salon is not None and day == today and not light:
+        turn_board = _turn_board(salon, day, tz)
+
     context = {
         "nav_key": "daybook",
         "day": day,
+        "turn_board": turn_board,
         "prev_day": day - datetime.timedelta(days=1),
         "next_day": day + datetime.timedelta(days=1),
         "today": today,
@@ -943,6 +955,125 @@ def _day_book_context(request, *, light=False, kit=None):
         "tz_label": tz.tzname(day_start) if hasattr(tz, "tzname") else "",
     }
     return context
+
+
+
+# --- FREE TURN board -----------------------------------------------------
+#
+# The walk-in turn board lives on today's day book. The queue is
+# arrival order (bookings.turns.waiting_queue); who is called is
+# the rotation's call (call_next), never the guest's requested
+# stylist — the request is recorded preference, shown on the board
+# so the desk can honour it in conversation, not in assignment.
+# Fairness is shown, not hidden: every eligible member's turns
+# taken today sit next to the queue.
+
+_TURN_ACTIONS = {
+    # action key: (label, from-statuses, to-status)
+    "seat": ("Seat", (TurnEntry.Status.WAITING, TurnEntry.Status.CALLED),
+             TurnEntry.Status.IN_SERVICE),
+    "pass": ("Pass", (TurnEntry.Status.WAITING, TurnEntry.Status.CALLED),
+             TurnEntry.Status.PASSED),
+    "left": ("Left", (TurnEntry.Status.WAITING, TurnEntry.Status.CALLED,
+                      TurnEntry.Status.IN_SERVICE), TurnEntry.Status.LEFT),
+    "done": ("Done", (TurnEntry.Status.IN_SERVICE,), TurnEntry.Status.DONE),
+}
+
+
+def _turn_actions_for(status):
+    return [
+        {"key": key, "label": label}
+        for key, (label, from_statuses, _to) in _TURN_ACTIONS.items()
+        if status in from_statuses
+    ]
+
+
+def _turn_board(salon, day, tz):
+    """Today's FREE TURN board for ``salon``: queue, floor, rotation."""
+
+    def row(entry):
+        return {
+            "entry": entry,
+            "service_name": entry.service.name if entry.service_id else "",
+            "requested_name": (
+                entry.requested_staff.display_name
+                if entry.requested_staff_id else ""
+            ),
+            "assigned_name": (
+                entry.assigned_staff.display_name
+                if entry.assigned_staff_id else ""
+            ),
+            "status_label": entry.get_status_display(),
+            "arrived_label": _fmt_time(entry.created_at.astimezone(tz).time()),
+            "actions": _turn_actions_for(entry.status),
+        }
+
+    waiting = list(
+        waiting_queue(salon).select_related("service", "requested_staff")
+    )
+    floor = list(
+        TurnEntry.objects.filter(
+            salon=salon,
+            status__in=(TurnEntry.Status.CALLED, TurnEntry.Status.IN_SERVICE),
+            created_at__date=day,
+        )
+        .select_related("service", "assigned_staff")
+        .order_by("created_at", "pk")
+    )
+    head_service = waiting[0].service if waiting else None
+    up = next_up(salon, day, service=head_service)
+    counters = [
+        {
+            "member": member,
+            "taken": turns_taken_today(salon, member, day),
+            "is_next": up is not None and member.pk == up.pk,
+        }
+        for member in eligible_staff(salon, day)
+    ]
+    return {
+        "waiting": [row(e) for e in waiting],
+        "floor": [row(e) for e in floor],
+        "next_up_name": up.display_name if up is not None else "",
+        "counters": counters,
+    }
+
+
+@require_POST
+def day_book_turn_call_next(request):
+    """Call the head of the turn queue, per the rotation."""
+    salon = Salon.objects.order_by("id").first()
+    if salon is not None:
+        today = timezone.now().astimezone(_tz(salon)).date()
+        call_next(salon, today)
+    return redirect("webui:daybook")
+
+
+@require_POST
+def day_book_turn_action(request, entry_id):
+    """Move one turn entry: seat / pass / left / done.
+
+    Only the transitions the board offers for the entry's current
+    status land; anything else is ignored (the desk is redirected
+    back to the board either way, like the till's form posts).
+    """
+    salon = Salon.objects.order_by("id").first()
+    entry = (
+        TurnEntry.objects.filter(pk=entry_id, salon=salon).first()
+        if salon is not None
+        else None
+    )
+    if entry is None:
+        return HttpResponseNotFound("no such turn entry")
+    spec = _TURN_ACTIONS.get(request.POST.get("action", ""))
+    if spec is not None and entry.status in spec[1]:
+        entry.status = spec[2]
+        entry.updated_at = timezone.now()
+        fields = ["status", "updated_at"]
+        if request.POST.get("action") == "seat":
+            entry.seated_at = timezone.now()
+            fields.append("seated_at")
+        entry.save(update_fields=fields)
+    return redirect("webui:daybook")
 
 
 def day_book(request):
