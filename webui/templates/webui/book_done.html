@@ -6,11 +6,12 @@
 <title>Booked — {{ salon.name }}</title>
 <link rel="stylesheet" href="{% static 'webui/webui.css' %}?v={{ asset_v }}">
 </head>
-<body class="book-body">
+<body class="book-body{% if embed %} book-embed{% endif %}"{% if embed %} style="--brand-primary:{{ branding.primary_color }};--brand-accent:{{ branding.accent_color }}"{% endif %}>
 <main class="book-wrap">
   <header class="book-head">
+    {% if embed and branding.logo_url %}<img class="book-logo" src="{{ branding.logo_url }}" alt="{{ salon.name }}">{% endif %}
     <div class="book-brand">{{ salon.name }}</div>
-    <div class="book-sub">Online booking</div>
+    <div class="book-sub">{% if embed and branding.tagline %}{{ branding.tagline }}{% else %}Online booking{% endif %}</div>
   </header>
   <section class="book-card">
     <h2 class="book-h">You're booked, {{ appointment.client.first_name }}</h2>
