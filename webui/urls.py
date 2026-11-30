@@ -68,4 +68,6 @@ urlpatterns = [
     path("book/availability/", views.book_availability, name="book_availability"),
     path("book/confirm/", views.book_confirm, name="book_confirm"),
     path("book/done/", views.book_done, name="book_done"),
+    path("join/", views.turn_join_page, name="turn_join"),
+    path("join/done/", views.turn_join_done, name="turn_join_done"),
 ]

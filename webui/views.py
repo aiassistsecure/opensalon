@@ -3617,6 +3617,90 @@ def book_done(request):
     )
 
 
+def _turn_join_choices(salon):
+    """The join page's pickers: this salon's services and stylists."""
+    services = Service.objects.filter(
+        category__salon=salon, active=True
+    ).select_related("category")
+    staff = StaffMember.objects.filter(salon=salon, active=True)
+    return services, staff
+
+
+def turn_join_page(request):
+    """FREE TURN guest join — the public page behind the door QR.
+
+    A walk-in joins the turn queue themselves: name, optional
+    phone, a service, optionally a stylist to ask for. The salon's
+    name is the brand — no OpenSalon furniture, no account, no
+    login. The write lands on the onlinebooking lane's validated
+    join (:func:`onlinebooking.turn_join.join_turn_queue`), which
+    re-checks every pick against this salon, so a crafted post
+    cannot join another salon's queue or name its stylists.
+    """
+    from onlinebooking.turn_join import TurnJoinError, join_turn_queue
+
+    salon = Salon.objects.order_by("id").first()
+    ctx = {"salon": salon, "error": ""}
+    if salon is None:
+        return render(request, "webui/turn_join.html", ctx)
+    services, staff = _turn_join_choices(salon)
+    ctx.update({"services": services, "staff": staff})
+    if request.method == "POST":
+        def picked(model_qs, key):
+            try:
+                return model_qs.get(pk=int(request.POST.get(key, "")))
+            except (ValueError, TypeError, model_qs.model.DoesNotExist):
+                return None
+
+        service = picked(services, "service")
+        staff_id = request.POST.get("requested_staff", "")
+        requested = picked(staff, "requested_staff") if staff_id else None
+        if staff_id and requested is None:
+            ctx["error"] = "That stylist is not at this salon."
+        else:
+            try:
+                entry = join_turn_queue(
+                    salon,
+                    guest_name=request.POST.get("guest_name", ""),
+                    phone=request.POST.get("phone", ""),
+                    service=service,
+                    requested_staff=requested,
+                )
+            except TurnJoinError as exc:
+                ctx["error"] = str(exc)
+            else:
+                request.session["turn_entry"] = entry.pk
+                return redirect("webui:turn_join_done")
+        ctx.update({
+            "guest_name": request.POST.get("guest_name", ""),
+            "phone": request.POST.get("phone", ""),
+            "service_id": request.POST.get("service", ""),
+            "staff_id": staff_id,
+        })
+    return render(request, "webui/turn_join.html", ctx)
+
+
+def turn_join_done(request):
+    """The join confirmation — reached only with a queue place."""
+    from onlinebooking.turn_join import queue_position
+
+    salon = Salon.objects.order_by("id").first()
+    entry = None
+    pk = request.session.get("turn_entry")
+    if salon is not None and pk:
+        entry = TurnEntry.objects.filter(pk=pk, salon=salon).first()
+    if entry is None:
+        return redirect("webui:turn_join")
+    position = queue_position(salon, entry)
+    if position is None:
+        return redirect("webui:turn_join")
+    return render(
+        request,
+        "webui/turn_join_done.html",
+        {"salon": salon, "entry": entry, "position": position},
+    )
+
+
 @require_POST
 def settings_save(request):
     """Save the salon profile — validated whole, or not at all.

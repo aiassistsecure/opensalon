@@ -1,0 +1,22 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>You're in the queue — {{ salon.name }}</title>
+<link rel="stylesheet" href="{% static 'webui/webui.css' %}?v={{ asset_v }}">
+</head>
+<body class="book-body">
+<main class="book-wrap">
+  <header class="book-head">
+    <div class="book-brand">{{ salon.name }}</div>
+    <div class="book-sub">Walk-in queue</div>
+  </header>
+  <section class="book-card">
+    <h2 class="book-h">You're in, {{ entry.guest_name }}</h2>
+    <p class="book-pick">You're number {{ position }} in the queue{% if entry.service %} for {{ entry.service.name }}{% endif %}.<br>We'll call your name when it's your turn.</p>
+    <p class="book-note">Please stay nearby — if we call you and you're not here, your turn may pass to the next guest.</p>
+  </section>
+</main>
+</body>
+</html>
