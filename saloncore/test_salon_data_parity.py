@@ -303,7 +303,9 @@ class SalonDataParityTests(TestCase):
         ident = lambda *keys: {k: k for k in keys}  # noqa: E731
         return [
             ("salons", self.salon, [export_salon_profile(s)], "id",
-             ident("id", "name", "timezone", "currency", "tagline",
+             ident("id", "name", "timezone", "currency",
+                   "payroll_commission_rate",
+                   "payroll_fallback_hourly_rate", "tagline",
                    "logo_url", "primary_color", "accent_color",
                    "created_at", "updated_at"), (), ()),
             ("service_categories", self.category,
@@ -345,7 +347,9 @@ class SalonDataParityTests(TestCase):
              export_staff_search_results(s), "id",
              ident("id", "salon_id", "external_id", "display_name",
                    "staff_level_id", "online_bookable", "active"),
-             ("pin", "email"), ("staff_id", "staff_level_name")),
+             ("pin", "email", "daily_service_goal",
+              "payroll_commission_rate", "payroll_fallback_hourly_rate"),
+             ("staff_id", "staff_level_name")),
             ("staff_services", self.link, export_capability_matrix(s),
              "id",
              ident("id", "staff_member_id", "service_id", "enabled"),

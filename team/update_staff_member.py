@@ -19,7 +19,16 @@ to 8 digits and unique within the salon -- with the one
 adaptation an update requires: the member being updated is
 excluded from the email/PIN uniqueness checks, so keeping
 its own current email/PIN is not a self-collision. A blank
-email/PIN string clears that field. Capabilities and
+email/PIN string clears that field. ``daily_service_goal``
+(the member's daily service-revenue goal for
+``bookings.payroll_report``) cleans exactly as in
+``team.add_staff_member``: a finite, non-negative amount,
+stored quantised to cents. The per-stylist payroll rate
+overrides (``payroll_commission_rate`` /
+``payroll_fallback_hourly_rate``) clean exactly as there
+too: a finite commission fraction between 0 and 1 stored
+quantised to 4 decimal places, a finite non-negative hourly
+amount stored quantised to cents. Capabilities and
 roster stay the ``set_*`` services'/commands' job.
 """
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -28,14 +37,17 @@ from django.db import transaction
 
 from saloncore.models import Salon
 from team.add_staff_member import (
-    _EMAIL_LIMIT, _PIN_LIMIT, _clean_display_name, _clean_salon,
+    _EMAIL_LIMIT, _PIN_LIMIT, _clean_daily_service_goal,
+    _clean_display_name, _clean_payroll_commission_rate,
+    _clean_payroll_fallback_hourly_rate, _clean_salon,
     _clean_staff_level)
 from team.models import StaffMember
 
 __all__ = ["update_staff_member", "validate_update_staff_member"]
 
 _FIELDS = ("display_name", "staff_level", "email", "pin",
-           "online_bookable", "active")
+           "online_bookable", "active", "daily_service_goal",
+           "payroll_commission_rate", "payroll_fallback_hourly_rate")
 
 
 def _clean_email(member, email):
@@ -92,7 +104,10 @@ def _clean_bool(name, value):
 def validate_update_staff_member(salon, member, *,
                                  display_name=None, staff_level=None,
                                  email=None, pin=None,
-                                 online_bookable=None, active=None):
+                                 online_bookable=None, active=None,
+                                 daily_service_goal=None,
+                                 payroll_commission_rate=None,
+                                 payroll_fallback_hourly_rate=None):
     """Validate an ``update_staff_member`` call, writing nothing.
 
     Returns the cleaned fields the writer would store, keyed
@@ -109,7 +124,9 @@ def validate_update_staff_member(salon, member, *,
             f"member {member.pk} does not belong to salon {salon.pk}")
     given = dict(display_name=display_name, staff_level=staff_level,
                  email=email, pin=pin, online_bookable=online_bookable,
-                 active=active)
+                 active=active, daily_service_goal=daily_service_goal,
+                 payroll_commission_rate=payroll_commission_rate,
+                 payroll_fallback_hourly_rate=payroll_fallback_hourly_rate)
     if all(value is None for value in given.values()):
         raise ValueError("at least one field must be given to update")
     cleaned = {}
@@ -126,6 +143,16 @@ def validate_update_staff_member(salon, member, *,
             "online_bookable", online_bookable)
     if active is not None:
         cleaned["active"] = _clean_bool("active", active)
+    if daily_service_goal is not None:
+        cleaned["daily_service_goal"] = _clean_daily_service_goal(
+            daily_service_goal)
+    if payroll_commission_rate is not None:
+        cleaned["payroll_commission_rate"] = _clean_payroll_commission_rate(
+            payroll_commission_rate)
+    if payroll_fallback_hourly_rate is not None:
+        cleaned["payroll_fallback_hourly_rate"] = (
+            _clean_payroll_fallback_hourly_rate(
+                payroll_fallback_hourly_rate))
     return cleaned
 
 

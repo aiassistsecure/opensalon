@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import models
 from django.utils import timezone
 
@@ -46,6 +48,27 @@ class StaffMember(StrictConstraints):
     # passwords, 2FA later. Blank means no account sign-in yet;
     # the member still clocks in by PIN alone.
     email = models.EmailField(blank=True, default="")
+    # Daily service-revenue goal for the goal-gated payroll rule
+    # (see bookings.payroll_report): the member's period goal is
+    # this amount times the days they actually worked in the
+    # period. $300/day is the house default (Mint, 2026-11-30);
+    # set per member via team.add_staff_member /
+    # team.update_staff_member.
+    daily_service_goal = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("300.00")
+    )
+    # Per-stylist payroll rate overrides for the goal-gated
+    # payroll rule (see bookings.payroll_report), user-supplied
+    # per Mark (2026-11-30): when set, the member's own rate
+    # replaces the salon-wide Salon.payroll_* rate for that
+    # member; null means inherit the salon rate. Set per member
+    # via team.add_staff_member / team.update_staff_member.
+    payroll_commission_rate = models.DecimalField(
+        max_digits=5, decimal_places=4, null=True, blank=True
+    )
+    payroll_fallback_hourly_rate = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True
+    )
 
     class Meta:
         ordering = ["display_name"]
