@@ -2221,6 +2221,10 @@
     if (sendBtn0) { sendBtn0.disabled = false; sendBtn0.textContent = "Email receipt"; }
     coEl("coSearch").value = "";
     coEl("coResults").classList.add("hidden");
+    var gcInput0 = coEl("coGiftCard");
+    if (gcInput0) gcInput0.value = "";
+    var gcInfo0 = coEl("coGiftCardInfo");
+    if (gcInfo0) gcInfo0.classList.add("hidden");
     var done = coEl("coComplete");
     done.disabled = false;
     done.textContent = "Complete sale";
@@ -2245,6 +2249,33 @@
   if (coEl("checkoutModal")) {
     coEl("coClose").addEventListener("click", closeCheckout);
     coEl("coCancel").addEventListener("click", closeCheckout);
+    /* Gift card: the desk types the guest's code and sees the
+       balance before settling — the lookup is read-only, the
+       spend itself happens inside the checkout POST, capped
+       at what's still due. */
+    var gcInput = coEl("coGiftCard");
+    if (gcInput) {
+      gcInput.addEventListener("change", function () {
+        var info = coEl("coGiftCardInfo");
+        var code = gcInput.value.trim();
+        if (!code) { info.classList.add("hidden"); return; }
+        var layout = document.querySelector(".book-layout");
+        if (!layout || !layout.dataset.giftCard) return;
+        fetch(layout.dataset.giftCard + "?code=" + encodeURIComponent(code))
+          .then(function (r) { return r.json(); })
+          .then(function (data) {
+            info.textContent = data.ok
+              ? "Balance " + data.balance_label +
+                (data.status !== "active" ? " · " + data.status_label : "")
+              : (data.error || "Gift card not found.");
+            info.classList.remove("hidden");
+          })
+          .catch(function () {
+            info.textContent = "Could not check the gift card.";
+            info.classList.remove("hidden");
+          });
+      });
+    }
     document.querySelectorAll(".co-tender .seg-item").forEach(function (b) {
       b.addEventListener("click", function () {
         coState.tender = b.dataset.tender;
@@ -2329,6 +2360,7 @@
           appointment_id: coState.appt,
           method: coState.tender,
           products: products,
+          gift_card_code: gcInput ? gcInput.value.trim() : "",
         }),
       })
         .then(function (r) { return r.json(); })

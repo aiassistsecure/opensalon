@@ -41,7 +41,7 @@ class TenderTotalsTests(TestCase):
         self.assertEqual(
             result.by_method,
             {"cash": Decimal("100.00"), "external": Decimal("50.00"),
-             "godaddy": Decimal("0.00"), "deposit": Decimal("0.00")},
+             "godaddy": Decimal("0.00"), "deposit": Decimal("0.00"), "gift_card": Decimal("0.00")},
         )
         self.assertEqual(result.total, Decimal("150.00"))
         self.assertEqual(result.count, 3)
@@ -71,7 +71,7 @@ class TenderTotalsTests(TestCase):
         self.assertEqual(
             result.by_method,
             {"cash": Decimal("0.00"), "external": Decimal("0.00"),
-             "godaddy": Decimal("0.00"), "deposit": Decimal("0.00")},
+             "godaddy": Decimal("0.00"), "deposit": Decimal("0.00"), "gift_card": Decimal("0.00")},
         )
         self.assertEqual(result.total, Decimal("0.00"))
         self.assertEqual(result.count, 0)

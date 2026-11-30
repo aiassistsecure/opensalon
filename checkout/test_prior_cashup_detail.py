@@ -98,8 +98,8 @@ class PriorCashupDetailTests(TestCase):
     def test_per_tender_deltas(self):
         r = prior_cashup_detail(self.salon, START, END)
         self.assertEqual([e.tender for e in r.entries],
-                         ["cash", "external", "godaddy", "deposit"])
-        cash, ext, godaddy, deposit = r.entries
+                         ["cash", "external", "godaddy", "deposit", "gift_card"])
+        cash, ext, godaddy, deposit, gift_card = r.entries
         self.assertEqual((cash.gross.current, cash.gross.prior, cash.gross.delta),
                          (Decimal("200.00"), Decimal("100.00"), Decimal("100.00")))
         self.assertEqual((cash.refunds.current, cash.refunds.prior), (Decimal("50.00"), Decimal("20.00")))
@@ -141,12 +141,12 @@ class PriorCashupDetailTests(TestCase):
     def test_csv_rows_match_service(self):
         rows = export_prior_cashup_detail(self.salon, START, END)
         self.assertEqual([list(r) for r in rows], [EXPORT_FIELDNAMES] * len(rows))
-        self.assertEqual(len(rows), 35)  # 7 totals + 7 x 4 tenders
+        self.assertEqual(len(rows), 42)  # 7 totals + 7 x 5 tenders
         self.assertEqual([r["figure"] for r in rows[:7]],
                          ["gross", "refunds", "voids", "net", "payment_count", "refund_count", "void_count"])
         self.assertTrue(all(r["tender"] == "" for r in rows[:7]))
         self.assertEqual({r["tender"] for r in rows[7:]},
-                         {"cash", "external", "godaddy", "deposit"})
+                         {"cash", "external", "godaddy", "deposit", "gift_card"})
         gross = rows[0]
         self.assertEqual((gross["current"], gross["prior"], gross["delta"], gross["percent_change"]),
                          ("280.00", "140.00", "140.00", "100.00"))
