@@ -1392,6 +1392,7 @@ button:focus-visible, a:focus-visible, select:focus-visible {
 .set-form{display:flex;flex-direction:column;gap:12px;margin-top:6px}
 .set-form label{display:flex;flex-direction:column;gap:5px;font-size:13px;font-weight:650;color:#4a4232}
 .set-form input{padding:9px 11px;border:1px solid #ddd3b8;border-radius:9px;background:#fff;color:#1d2530;font-size:14.5px}
+.set-form textarea{padding:9px 11px;border:1px solid #ddd3b8;border-radius:9px;background:#fff;color:#1d2530;font-size:13px;font-family:ui-monospace,Menlo,Consolas,monospace}
 .set-form .btn-primary{align-self:flex-start;margin-top:2px}
 .set-error{background:#fbeeee;border:1px solid #eec9c9;color:#8a3b3b;border-radius:12px;padding:11px 15px;font-size:14px;margin:14px 0}
 
@@ -1465,6 +1466,47 @@ button:focus-visible, a:focus-visible, select:focus-visible {
 .book-toast{background:#2e4630;color:#f2f6ec;padding:12px 16px;border-radius:12px;font-size:14.5px;font-weight:600;line-height:1.4;box-shadow:0 10px 30px rgba(29,37,48,.28);opacity:0;transform:translateY(-8px);transition:opacity .3s ease,transform .3s ease}
 .book-toast.show{opacity:1;transform:none}
 .book-toast.err{background:#7a2e22}
+/* ---- Hostable embed surface (Mark's 2027 direction, 2026-11-30):
+   modern, really simple, mobile-first. Scoped to the framed
+   twin's body class only — the hosted page keeps its own skin.
+   The salon's brand colours arrive as --brand-primary /
+   --brand-accent (the branding payload, inlined by the
+   template); the defaults below are the enclave's own green
+   for a salon that hasn't set colours. Big quiet targets, few
+   taps: service, stylist, time, details, done. ---- */
+.book-embed{--brand-primary:#3f5a36;--brand-accent:#9a7b2d;background:#fff}
+.book-embed .book-wrap{max-width:560px;padding:22px 14px 44px}
+.book-embed .book-head{margin-bottom:20px}
+.book-embed .book-logo{max-height:54px;max-width:190px;object-fit:contain;margin-bottom:10px}
+.book-embed .book-brand{color:var(--brand-primary);font-size:34px;letter-spacing:-.015em;line-height:1.1}
+.book-embed .book-sub{color:var(--brand-accent);margin-top:5px}
+.book-embed .book-card{border-radius:22px;padding:24px 20px;box-shadow:0 14px 44px rgba(29,37,48,.10)}
+.book-embed .book-h{font-size:21px;letter-spacing:-.01em;margin-bottom:16px}
+.book-embed .book-search{min-height:52px;border-radius:14px;font-size:16px}
+.book-embed .book-services,.book-embed .book-doors{gap:10px}
+.book-embed .book-service,.book-embed .book-catdoor{min-height:58px;align-items:center;border-radius:16px;padding:15px 16px;transition:border-color .18s ease,transform .18s ease}
+.book-embed .book-service:hover,.book-embed .book-catdoor:hover{border-color:var(--brand-primary)}
+.book-embed .book-service:active,.book-embed .book-catdoor:active{transform:scale(.99)}
+.book-embed .book-days{gap:8px}
+.book-embed .book-day{min-height:54px;padding:10px 13px;border-radius:14px;transition:background .18s ease,color .18s ease}
+.book-embed .book-day.active{background:var(--brand-primary);border-color:var(--brand-primary)}
+.book-embed .book-time{min-height:44px;display:inline-flex;align-items:center;padding:10px 16px;font-size:14.5px;color:var(--brand-primary);transition:background .18s ease}
+.book-embed .book-time:hover{background:#f2f4f1}
+.book-embed .book-back{color:var(--brand-primary);min-height:40px}
+.book-embed .set-form input{min-height:50px;border-radius:13px;font-size:16px}
+.book-embed .set-form input:focus{outline:2px solid var(--brand-accent);outline-offset:1px;border-color:transparent}
+.book-embed .btn-primary{width:100%;min-height:54px;border-radius:15px;font-size:16px;background:var(--brand-primary);border-color:var(--brand-primary);box-shadow:0 8px 22px rgba(29,37,48,.18)}
+.book-embed .book-pick{background:#f2f4f1}
+.book-embed .book-done-check{background:#f2f4f1;color:var(--brand-primary);border-color:#dde3da}
+@media (max-width:480px){
+  .book-embed .book-wrap{padding:16px 12px 36px}
+  .book-embed .book-brand{font-size:30px}
+  .book-embed .book-card{padding:20px 16px}
+}
+@media (prefers-reduced-motion:reduce){
+  .book-embed .room-enter,.book-embed .room-leave{animation:none}
+  .book-embed .book-service,.book-embed .book-catdoor,.book-embed .book-day,.book-embed .book-time{transition:none}
+}
 .ins-trend{display:flex;align-items:flex-end;gap:6px;height:120px;padding-top:8px}
 .ins-bar-wrap{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:5px}
 .ins-bar{width:100%;min-height:2px;border-radius:5px 5px 2px 2px;

@@ -44,6 +44,18 @@
 </div>
 
 <section class="pos-card pos-sales">
+  <h2 class="pos-h">Online booking</h2>
+  <div class="pos-tender"><span>Hosted booking page</span><b><a href="{{ book_url }}">{{ book_url }}</a></b></div>
+  <p class="ins-note">That link is your booking page on this box — salon-branded, no OpenSalon furniture. Share it anywhere.</p>
+  <div class="set-form">
+    <label>Put booking on your own website — paste this where the page should appear:
+      <textarea readonly rows="4" onclick="this.select()">{{ book_embed_snippet }}</textarea>
+    </label>
+  </div>
+  <p class="ins-note">The framed page is the same booking page — same times, same rules — and a booking made inside it lands in the day book like any other. Only the framed copy is allowed to sit inside another site; the rest of the app refuses framing as before.</p>
+</section>
+
+<section class="pos-card pos-sales">
   <h2 class="pos-h">The book on this box</h2>
   <div class="pos-grid">
     <div class="pos-tender"><span>Team members</span><b>{{ staff_count }}</b></div>

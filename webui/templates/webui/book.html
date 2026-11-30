@@ -6,12 +6,13 @@
 <title>Book — {{ salon.name|default:"Salon" }}</title>
 <link rel="stylesheet" href="{% static 'webui/webui.css' %}?v={{ asset_v }}">
 </head>
-<body class="book-body">
+<body class="book-body{% if embed %} book-embed{% endif %}"{% if embed %} style="--brand-primary:{{ branding.primary_color }};--brand-accent:{{ branding.accent_color }}"{% endif %}>
 <div id="bookToasts" aria-live="polite"></div>
 <main class="book-wrap">
   <header class="book-head">
+    {% if embed and branding.logo_url %}<img class="book-logo" src="{{ branding.logo_url }}" alt="{{ salon.name }}">{% endif %}
     <div class="book-brand">{{ salon.name }}</div>
-    <div class="book-sub">Online booking</div>
+    <div class="book-sub">{% if embed and branding.tagline %}{{ branding.tagline }}{% else %}Online booking{% endif %}</div>
   </header>
   {% if not salon %}
   <p class="book-note">Booking isn't available right now.</p>
@@ -83,7 +84,7 @@
     <button type="button" class="book-back" data-go="backToTimes">← Choose a different time</button>
     <h2 class="book-h">Your details</h2>
     <p class="book-pick" id="pickSummary"></p>
-    <form method="post" action="{% url 'webui:book_confirm' %}" class="set-form" id="bookForm">
+    <form method="post" action="{% if embed %}{% url 'webui:book_confirm_embed' %}{% else %}{% url 'webui:book_confirm' %}{% endif %}" class="set-form" id="bookForm">
       {% csrf_token %}
       <input type="hidden" name="format" value="json">
       <input type="hidden" name="service" id="fService">
