@@ -1,10 +1,12 @@
 """FT-3: the FREE TURN board on the day book.
 
-The board shows today's walk-in queue in arrival order, who the
-rotation calls next, and each eligible member's turns taken
-today. Its actions are the desk's form posts: call next (the
-rotation assigns, never the guest's request), seat, pass, left,
-done — each landing only from a status the board offers it for.
+The board shows today's walk-in queue in arrival order and each
+eligible member's turns taken today. Its per-entry actions are
+the desk's form posts: seat, pass, left, done — each landing
+only from a status the board offers it for. Call next is the
+rotation's button and only renders when the salon has turn
+rotation on (it defaults off); when it runs, a guest's requested
+stylist locks the entry to that stylist.
 """
 
 import datetime
@@ -20,7 +22,8 @@ from team.models import RosterPattern, StaffMember
 
 class TurnBoardTests(TestCase):
     def setUp(self):
-        self.salon = Salon.objects.create(name="Example Salon", timezone="UTC")
+        self.salon = Salon.objects.create(
+            name="Example Salon", timezone="UTC", turn_rotation_enabled=True)
         self.today = timezone.now().date()
         self.staff = StaffMember.objects.create(
             salon=self.salon, display_name="Stylist One")
@@ -90,7 +93,18 @@ class TurnBoardTests(TestCase):
 
     # --- actions -----------------------------------------------------
 
-    def test_call_next_assigns_by_rotation_not_request(self):
+    def test_call_next_assigns_by_rotation(self):
+        self._entry("Served", assigned_staff=self.staff,
+                    status=TurnEntry.Status.DONE)
+        entry = self._entry("Waiting Guest")
+        resp = self.client.post(reverse("webui:daybook_turn_call_next"))
+        self.assertEqual(resp.status_code, 302)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.CALLED)
+        self.assertEqual(entry.assigned_staff, self.staff2)
+        self.assertIsNotNone(entry.called_at)
+
+    def test_call_next_locked_to_requested_stylist(self):
         self._entry("Served", assigned_staff=self.staff,
                     status=TurnEntry.Status.DONE)
         entry = self._entry("Waiting Guest", requested_staff=self.staff)
@@ -98,8 +112,36 @@ class TurnBoardTests(TestCase):
         self.assertEqual(resp.status_code, 302)
         entry.refresh_from_db()
         self.assertEqual(entry.status, TurnEntry.Status.CALLED)
-        self.assertEqual(entry.assigned_staff, self.staff2)
-        self.assertIsNotNone(entry.called_at)
+        self.assertEqual(entry.assigned_staff, self.staff)
+
+    # --- rotation off (the default) ---------------------------------
+
+    def _rotation_off(self):
+        self.salon.turn_rotation_enabled = False
+        self.salon.save(update_fields=["turn_rotation_enabled"])
+
+    def test_board_hides_call_next_when_rotation_off(self):
+        self._rotation_off()
+        self._entry("Waiting Guest")
+        resp = self._board()
+        self.assertNotContains(resp, "Call next")
+        self.assertNotContains(resp, "next up")
+        self.assertContains(
+            resp, "Turn rotation is off — guests are seated from the queue.")
+        # Counters stay visible in both modes.
+        self.assertContains(resp, "Turns taken today")
+        board = resp.context["turn_board"]
+        self.assertFalse(board["rotation_enabled"])
+        self.assertEqual(board["next_up_name"], "")
+
+    def test_call_next_post_is_a_no_op_when_rotation_off(self):
+        self._rotation_off()
+        entry = self._entry("Waiting Guest")
+        resp = self.client.post(reverse("webui:daybook_turn_call_next"))
+        self.assertEqual(resp.status_code, 302)
+        entry.refresh_from_db()
+        self.assertEqual(entry.status, TurnEntry.Status.WAITING)
+        self.assertIsNone(entry.assigned_staff)
 
     def test_call_next_empty_queue_is_a_no_op(self):
         resp = self.client.post(reverse("webui:daybook_turn_call_next"))

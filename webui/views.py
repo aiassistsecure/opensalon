@@ -34,12 +34,10 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
-from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.http import require_POST
 
 from bookings.availability import _tz
 from bookings.daybook import blocks_for_day as feed_blocks_for_day
-from bookings.daybook import sale_state_for as feed_sale_state_for
 from bookings.models import Appointment, AppointmentNote, Break, TurnEntry
 from bookings.turns import (
     call_next,
@@ -633,7 +631,6 @@ def _day_book_context(request, *, light=False, kit=None):
                             and first_days.get(appt.client_id) == day
                         ),
                         "status": raw.status,
-                        "sale_state": raw.sale_state,
                         "status_label": _STATUS_LABELS.get(raw.status, raw.status),
                         "top": _pct(start, day_start, day_end),
                         "height": max(
@@ -964,12 +961,14 @@ def _day_book_context(request, *, light=False, kit=None):
 # --- FREE TURN board -----------------------------------------------------
 #
 # The walk-in turn board lives on today's day book. The queue is
-# arrival order (bookings.turns.waiting_queue); who is called is
-# the rotation's call (call_next), never the guest's requested
-# stylist — the request is recorded preference, shown on the board
-# so the desk can honour it in conversation, not in assignment.
-# Fairness is shown, not hidden: every eligible member's turns
-# taken today sit next to the queue.
+# arrival order (bookings.turns.waiting_queue). Calling is the
+# desk's work: the board's per-entry actions always apply. The
+# Call next button is the rotation's (bookings.turns.call_next)
+# and only exists when the salon has turned rotation on — it is
+# off by default, and a guest's requested stylist locks their
+# entry to that stylist when it runs. Fairness is shown, not
+# hidden: every eligible member's turns taken today sit next to
+# the queue, in both modes.
 
 _TURN_ACTIONS = {
     # action key: (label, from-statuses, to-status)
@@ -1023,8 +1022,9 @@ def _turn_board(salon, day, tz):
         .select_related("service", "assigned_staff")
         .order_by("created_at", "pk")
     )
+    rotation_enabled = salon.turn_rotation_enabled
     head_service = waiting[0].service if waiting else None
-    up = next_up(salon, day, service=head_service)
+    up = next_up(salon, day, service=head_service) if rotation_enabled else None
     counters = [
         {
             "member": member,
@@ -1036,6 +1036,7 @@ def _turn_board(salon, day, tz):
     return {
         "waiting": [row(e) for e in waiting],
         "floor": [row(e) for e in floor],
+        "rotation_enabled": rotation_enabled,
         "next_up_name": up.display_name if up is not None else "",
         "counters": counters,
     }
@@ -1043,7 +1044,8 @@ def _turn_board(salon, day, tz):
 
 @require_POST
 def day_book_turn_call_next(request):
-    """Call the head of the turn queue, per the rotation."""
+    """Call the next turn entry, per the rotation (a no-op when
+    the salon's turn rotation is off — call_next enforces it)."""
     salon = Salon.objects.order_by("id").first()
     if salon is not None:
         today = timezone.now().astimezone(_tz(salon)).date()
@@ -2308,7 +2310,6 @@ def _tile_entry(tile, tz, visit_of):
         "start_min": start.hour * 60 + start.minute,
         "end_min": end.hour * 60 + end.minute,
         "status": tile["status"],
-        "sale_state": tile["sale_state"],
         "amount": str(tile["_amount"]) if tile["_amount"] is not None else None,
         "price_label": tile["price_label"],
         "time_label": tile["time_label"],
@@ -2382,7 +2383,6 @@ def _pack_entry_for(salon, appt, tz):
         "start_min": start.hour * 60 + start.minute,
         "end_min": end.hour * 60 + end.minute,
         "status": appt.status,
-        "sale_state": feed_sale_state_for(salon, appt),
         "amount": str(amount) if amount is not None else None,
         "price_label": _price_label(amount) if amount is not None else "",
         "time_label": (
@@ -3246,17 +3246,7 @@ def settings_page(request):
                 ).count(),
                 "saved": request.GET.get("saved") == "1",
                 "error": request.GET.get("error", ""),
-                "book_url": request.build_absolute_uri(reverse("webui:book")),
-                "book_embed_url": request.build_absolute_uri(
-                    reverse("webui:book_embed")
-                ),
             }
-        )
-        ctx["book_embed_snippet"] = (
-            f'<iframe src="{ctx["book_embed_url"]}" '
-            f'title="Book an appointment — {salon.name}" '
-            'width="100%" height="720" style="border:0" '
-            "loading=\"lazy\"></iframe>"
         )
     return render(request, "webui/settings.html", ctx)
 
@@ -3375,15 +3365,8 @@ def _book_availability(salon):
     }
 
 
-def book_page(request, embed=False):
+def book_page(request):
     """Online booking — the salon's public page, its own brand.
-
-    With ``embed=True`` (the ``book_embed`` route) this is the
-    hostable twin: the same page and the same flow, framed on
-    the salon's own website. The template stays salon-branded
-    either way; embed only retargets the confirm/done URLs so
-    the whole journey stays inside the frame, and the embed
-    wrappers relax framing headers for those routes alone.
 
     The page is an enclave: one load, and every step of the
     journey is a room already on it — menu, times, details,
@@ -3408,14 +3391,7 @@ def book_page(request, embed=False):
     time, never searched or listed here.
     """
     salon = Salon.objects.order_by("id").first()
-    ctx = {"salon": salon, "embed": embed}
-    if embed:
-        # The framed surface wears the salon's own branding —
-        # read through the lane's one branding payload, never
-        # field by field here.
-        from onlinebooking.branding import salon_branding
-
-        ctx["branding"] = salon_branding(salon)
+    ctx = {"salon": salon}
     if salon is None:
         return render(request, "webui/book.html", ctx)
     tz = _tz(salon)
@@ -3457,14 +3433,8 @@ def book_availability(request):
 
 
 @require_POST
-def book_confirm(request, embed=False):
+def book_confirm(request):
     """Take the booking — re-validated at the write, by the lane.
-
-    ``embed=True`` is the hostable twin's confirm: the write is
-    this same code path (same re-checks, same lane create);
-    only the classic no-JS redirects differ, landing back
-    inside the frame (embed page / embed done) instead of the
-    hosted page's.
 
     The slot is re-checked against a fresh `bookable_slots`
     read (fit inside a free interval), the guest is matched
@@ -3486,12 +3456,10 @@ def book_confirm(request, embed=False):
 
     salon = Salon.objects.order_by("id").first()
     wants_json = request.POST.get("format") == "json"
-    book_route = "webui:book_embed" if embed else "webui:book"
-    done_route = "webui:book_done_embed" if embed else "webui:book_done"
     if salon is None:
         if wants_json:
             return JsonResponse({"ok": False, "error": "closed"}, status=404)
-        return redirect(book_route)
+        return redirect("webui:book")
     tz = _tz(salon)
     now = timezone.now().astimezone(tz)
     today = now.date()
@@ -3504,7 +3472,7 @@ def book_confirm(request, embed=False):
         }
         params.update(extra)
         query = "&".join(f"{k}={v}" for k, v in params.items() if v)
-        return redirect(f"{reverse(book_route)}?{query}")
+        return redirect(f"{reverse('webui:book')}?{query}")
 
     def fail(error, message):
         # The enclave's confirm speaks JSON: a refusal is an
@@ -3534,7 +3502,7 @@ def book_confirm(request, embed=False):
                 {"ok": False, "error": "invalid",
                  "message": "That booking couldn't be read — pick a time again."}
             )
-        return redirect(book_route)
+        return redirect("webui:book")
     if day < today or day >= today + datetime.timedelta(
         days=BOOKING_WINDOW_DAYS
     ) or start <= now:
@@ -3587,7 +3555,7 @@ def book_confirm(request, embed=False):
                     return JsonResponse(
                         {"ok": True, "already": True, "summary": summary()}
                     )
-                return redirect(done_route)
+                return redirect("webui:book_done")
         return fail("taken", "That time was just taken — please pick another.")
 
     fits = False
@@ -3625,10 +3593,10 @@ def book_confirm(request, embed=False):
     request.session["booked_appointment"] = appointment.pk
     if wants_json:
         return JsonResponse({"ok": True, "summary": summary()})
-    return redirect(done_route)
+    return redirect("webui:book_done")
 
 
-def book_done(request, embed=False):
+def book_done(request):
     """The confirmation — reached only with a booking in hand."""
     salon = Salon.objects.order_by("id").first()
     appointment = None
@@ -3642,133 +3610,11 @@ def book_done(request, embed=False):
             .first()
         )
     if appointment is None:
-        return redirect("webui:book_embed" if embed else "webui:book")
-    ctx = {"salon": salon, "appointment": appointment, "embed": embed}
-    if embed:
-        from onlinebooking.branding import salon_branding
-
-        ctx["branding"] = salon_branding(salon)
-    return render(request, "webui/book_done.html", ctx)
-
-
-# --- Hostable booking ------------------------------------------------
-#
-# The same booking page, framed on the salon's own website.
-# These wrappers are the ONLY routes in the app that relax
-# framing: `xframe_options_exempt` lifts the clickjacking
-# middleware's deny header and the CSP below names
-# frame-ancestors explicitly, both for the embed routes alone
-# — every other page keeps the app's default deny. The views
-# themselves are the hosted ones with embed=True; there is no
-# second booking path, so a framed booking re-checks and
-# commits exactly like a hosted one.
-
-
-def _frameable(response):
-    response["Content-Security-Policy"] = "frame-ancestors *"
-    return response
-
-
-@xframe_options_exempt
-def book_page_embed(request):
-    """The booking page, chromeless in a frame on the salon's site."""
-    return _frameable(book_page(request, embed=True))
-
-
-@require_POST
-@xframe_options_exempt
-def book_confirm_embed(request):
-    """The embed page's confirm — the same write as book_confirm."""
-    return _frameable(book_confirm(request, embed=True))
-
-
-@xframe_options_exempt
-def book_done_embed(request):
-    """The embed journey's confirmation, inside the frame."""
-    return _frameable(book_done(request, embed=True))
-
-
-def _turn_join_choices(salon):
-    """The join page's pickers: this salon's services and stylists."""
-    services = Service.objects.filter(
-        category__salon=salon, active=True
-    ).select_related("category")
-    staff = StaffMember.objects.filter(salon=salon, active=True)
-    return services, staff
-
-
-def turn_join_page(request):
-    """FREE TURN guest join — the public page behind the door QR.
-
-    A walk-in joins the turn queue themselves: name, optional
-    phone, a service, optionally a stylist to ask for. The salon's
-    name is the brand — no OpenSalon furniture, no account, no
-    login. The write lands on the onlinebooking lane's validated
-    join (:func:`onlinebooking.turn_join.join_turn_queue`), which
-    re-checks every pick against this salon, so a crafted post
-    cannot join another salon's queue or name its stylists.
-    """
-    from onlinebooking.turn_join import TurnJoinError, join_turn_queue
-
-    salon = Salon.objects.order_by("id").first()
-    ctx = {"salon": salon, "error": ""}
-    if salon is None:
-        return render(request, "webui/turn_join.html", ctx)
-    services, staff = _turn_join_choices(salon)
-    ctx.update({"services": services, "staff": staff})
-    if request.method == "POST":
-        def picked(model_qs, key):
-            try:
-                return model_qs.get(pk=int(request.POST.get(key, "")))
-            except (ValueError, TypeError, model_qs.model.DoesNotExist):
-                return None
-
-        service = picked(services, "service")
-        staff_id = request.POST.get("requested_staff", "")
-        requested = picked(staff, "requested_staff") if staff_id else None
-        if staff_id and requested is None:
-            ctx["error"] = "That stylist is not at this salon."
-        else:
-            try:
-                entry = join_turn_queue(
-                    salon,
-                    guest_name=request.POST.get("guest_name", ""),
-                    phone=request.POST.get("phone", ""),
-                    service=service,
-                    requested_staff=requested,
-                )
-            except TurnJoinError as exc:
-                ctx["error"] = str(exc)
-            else:
-                request.session["turn_entry"] = entry.pk
-                return redirect("webui:turn_join_done")
-        ctx.update({
-            "guest_name": request.POST.get("guest_name", ""),
-            "phone": request.POST.get("phone", ""),
-            "service_id": request.POST.get("service", ""),
-            "staff_id": staff_id,
-        })
-    return render(request, "webui/turn_join.html", ctx)
-
-
-def turn_join_done(request):
-    """The join confirmation — reached only with a queue place."""
-    from onlinebooking.turn_join import queue_position
-
-    salon = Salon.objects.order_by("id").first()
-    entry = None
-    pk = request.session.get("turn_entry")
-    if salon is not None and pk:
-        entry = TurnEntry.objects.filter(pk=pk, salon=salon).first()
-    if entry is None:
-        return redirect("webui:turn_join")
-    position = queue_position(salon, entry)
-    if position is None:
-        return redirect("webui:turn_join")
+        return redirect("webui:book")
     return render(
         request,
-        "webui/turn_join_done.html",
-        {"salon": salon, "entry": entry, "position": position},
+        "webui/book_done.html",
+        {"salon": salon, "appointment": appointment},
     )
 
 
@@ -3806,7 +3652,10 @@ def settings_save(request):
     salon.name = name
     salon.timezone = tz_name
     salon.currency = currency
-    salon.save(update_fields=["name", "timezone", "currency"])
+    salon.turn_rotation_enabled = (
+        request.POST.get("turn_rotation_enabled") == "on")
+    salon.save(update_fields=[
+        "name", "timezone", "currency", "turn_rotation_enabled"])
     return redirect(f"{reverse('webui:settings')}?saved=1")
 
 

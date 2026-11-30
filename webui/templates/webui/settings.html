@@ -27,9 +27,12 @@
       <label>Currency
         <input type="text" name="currency" value="{{ salon.currency }}" maxlength="3" required>
       </label>
+      <label>Turn rotation (FREE TURN)
+        <input type="checkbox" name="turn_rotation_enabled" {% if salon.turn_rotation_enabled %}checked{% endif %}>
+      </label>
       <button type="submit" class="btn-primary">Save profile</button>
     </form>
-    <p class="ins-note">The timezone drives the day book's clock, reminder windows and every report's idea of a "day" — change it deliberately.</p>
+    <p class="ins-note">The timezone drives the day book's clock, reminder windows and every report's idea of a "day" — change it deliberately. Turn rotation is off by default: the desk seats walk-ins from the queue by hand. Turn it on and the day book's Call next assigns turns automatically — a guest who asked for a specific stylist is always called to that stylist.</p>
   </section>
 
   <section class="pos-card">
@@ -42,18 +45,6 @@
     <p class="ins-note">Hosts, adapters and keys live in the deployment's environment, not in the salon's data — this card reports their presence, never their values.</p>
   </section>
 </div>
-
-<section class="pos-card pos-sales">
-  <h2 class="pos-h">Online booking</h2>
-  <div class="pos-tender"><span>Hosted booking page</span><b><a href="{{ book_url }}">{{ book_url }}</a></b></div>
-  <p class="ins-note">That link is your booking page on this box — salon-branded, no OpenSalon furniture. Share it anywhere.</p>
-  <div class="set-form">
-    <label>Put booking on your own website — paste this where the page should appear:
-      <textarea readonly rows="4" onclick="this.select()">{{ book_embed_snippet }}</textarea>
-    </label>
-  </div>
-  <p class="ins-note">The framed page is the same booking page — same times, same rules — and a booking made inside it lands in the day book like any other. Only the framed copy is allowed to sit inside another site; the rest of the app refuses framing as before.</p>
-</section>
 
 <section class="pos-card pos-sales">
   <h2 class="pos-h">The book on this box</h2>

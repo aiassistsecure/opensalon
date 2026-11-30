@@ -46,7 +46,7 @@ class ExportSalonProfileFormatTests(TestCase):
         s = self.salon
         return (
             ",".join(SALON_FIELDNAMES) + "\n"
-            f"{s.pk},Example Salon,America/New_York,EUR,0.4300,15.00,"
+            f"{s.pk},Example Salon,America/New_York,EUR,0.4300,15.00,False,"
             '"Hair, honestly.",https://example.com/logo.png,'
             f"#123456,#abcdef,{s.created_at.isoformat()},"
             f"{s.updated_at.isoformat()}\n"

@@ -469,6 +469,7 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
 KNOWN_KEYS = {
     "salons": {"id", "name", "timezone", "currency",
                "payroll_commission_rate", "payroll_fallback_hourly_rate",
+               "turn_rotation_enabled",
                "tagline", "logo_url", "primary_color", "accent_color",
                "created_at", "updated_at"},
     "service_categories": {"id", "salon_id", "name", "sort_order",
@@ -1701,6 +1702,7 @@ def _build_slice1_previews(data):
         "payroll_commission_rate": str(s.payroll_commission_rate),
         "payroll_fallback_hourly_rate": str(
             s.payroll_fallback_hourly_rate),
+        "turn_rotation_enabled": s.turn_rotation_enabled,
         "tagline": s.tagline, "logo_url": s.logo_url,
         "primary_color": s.primary_color,
         "accent_color": s.accent_color}
@@ -1713,6 +1715,8 @@ def _build_slice1_previews(data):
                 row.get("payroll_commission_rate", "0.4300")),
             "payroll_fallback_hourly_rate": str(
                 row.get("payroll_fallback_hourly_rate", "15.00")),
+            "turn_rotation_enabled": row.get(
+                "turn_rotation_enabled", False),
             "tagline": row.get("tagline", ""),
             "logo_url": row.get("logo_url", ""),
             "primary_color": row.get("primary_color", ""),
@@ -2767,6 +2771,7 @@ class Command(BaseCommand):
                     salon.payroll_commission_rate),
                 "payroll_fallback_hourly_rate": str(
                     salon.payroll_fallback_hourly_rate),
+                "turn_rotation_enabled": salon.turn_rotation_enabled,
                 "tagline": salon.tagline, "logo_url": salon.logo_url,
                 "primary_color": salon.primary_color,
                 "accent_color": salon.accent_color})
@@ -2782,6 +2787,8 @@ class Command(BaseCommand):
                     "payroll_commission_rate", "0.4300"),
                 "payroll_fallback_hourly_rate": row.get(
                     "payroll_fallback_hourly_rate", "15.00"),
+                "turn_rotation_enabled": row.get(
+                    "turn_rotation_enabled", False),
                 "tagline": row.get("tagline", ""),
                 "logo_url": row.get("logo_url", ""),
                 "primary_color": row.get("primary_color", ""),
