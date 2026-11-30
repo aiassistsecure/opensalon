@@ -30,6 +30,7 @@ its amount from availability the moment it is written, and a
 settled application can never be written again against value
 that is no longer there. Money is ``Decimal`` only.
 """
+from collections import defaultdict
 from decimal import Decimal
 
 from .models import Deposit, DepositApplication, Payment, Sale
@@ -72,13 +73,42 @@ def available_by_appointment(appointments):
     appointment's on-file figure without a query per appointment.
     Only appointments holding value appear.
     """
-    available = {}
-    for deposit in held_deposits(appointments):
-        available[deposit.appointment_id] = (
-            available.get(deposit.appointment_id, _ZERO)
-            + deposit.available_amount()
-        )
-    return available
+    deposits = list(
+        Deposit.objects.filter(
+            appointment__in=appointments, status=Deposit.Status.HELD
+        ).order_by().values_list("pk", "appointment_id", "amount")
+    )
+    if not deposits:
+        return {}
+
+    applications = list(
+        DepositApplication.objects.filter(
+            deposit_id__in=[deposit_id for deposit_id, _, _ in deposits]
+        ).order_by().values_list("deposit_id", "amount", "status", "sale_id")
+    )
+    pending_sale_ids = {
+        sale_id for _, _, status, sale_id in applications
+        if status == DepositApplication.Status.PENDING and sale_id is not None
+    }
+    # Read only the sales linked to pending applications. Joining Sales
+    # into the ledger query is slower on a history-sized NEDB store.
+    open_sale_ids = set(
+        Sale.objects.filter(pk__in=pending_sale_ids, status=Sale.Status.OPEN)
+        .order_by().values_list("pk", flat=True)
+    )
+    applied_by_deposit = defaultdict(lambda: _ZERO)
+    for deposit_id, amount, status, sale_id in applications:
+        if status == DepositApplication.Status.COMPLETED or (
+            status == DepositApplication.Status.PENDING and sale_id in open_sale_ids
+        ):
+            applied_by_deposit[deposit_id] += amount
+
+    available = defaultdict(lambda: _ZERO)
+    for deposit_id, appointment_id, amount in deposits:
+        remaining = amount - applied_by_deposit[deposit_id]
+        if remaining > 0:
+            available[appointment_id] += remaining
+    return dict(available)
 
 
 def deposit_amounts_for_sale(sale):
