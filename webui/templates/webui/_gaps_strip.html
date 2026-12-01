@@ -1,0 +1,24 @@
+<section class="turnboard gaps-strip" aria-label="Open gaps">
+  <div class="turnboard-head">
+    <div class="turnboard-title">OPEN GAPS <span class="turnboard-sub">Holes in the book worth filling</span></div>
+    {% if gaps_strip.has_gaps %}<div class="turnboard-sub">{{ gaps_strip.total_count }} gap{{ gaps_strip.total_count|pluralize }}{% if gaps_strip.total_value_label %} · est. {{ gaps_strip.total_value_label }}{% endif %}</div>{% endif %}
+  </div>
+  {% if gaps_strip.has_gaps %}
+  {% for day in gaps_strip.days %}
+  {% if day.rows %}
+  <div class="turnboard-queue">
+    <div class="turnboard-k">{{ day.label }} · {{ day.date_label }} · {{ day.count }} gap{{ day.count|pluralize }}{% if day.total_label %} · est. {{ day.total_label }}{% endif %}</div>
+    {% for row in day.rows %}
+    <div class="turn-row gap-row">
+      <span class="turn-guest">{{ row.staff_name }}</span>
+      <span class="turn-meta">{{ row.time_label }} · {{ row.duration_label }} open</span>
+      {% if row.value_label %}<span class="pill pill-booked">est. {{ row.value_label }}</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% endfor %}
+  {% else %}
+  <p class="turn-empty">No gaps in the book — today and tomorrow are fully booked.</p>
+  {% endif %}
+</section>

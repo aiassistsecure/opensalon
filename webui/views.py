@@ -43,6 +43,7 @@ from bookings.daybook import blocks_for_day as feed_blocks_for_day
 from bookings.daybook import (
     day_appointments, load_day_appointments, sale_state_from, sale_states_for_day,
 )
+from bookings.gaps import find_gaps
 from bookings.models import (
     Appointment, AppointmentNote, Break, TurnEntry, WaitlistEntry,
 )
@@ -359,6 +360,56 @@ def _duration_label(minutes):
     if hours and mins:
         return f"{hours}h {mins}m"
     return f"{hours}h" if hours else f"{mins}m"
+
+
+def _gaps_strip(salon, members, today, tz):
+    """Today's and tomorrow's bookable holes, from GB-1's service.
+
+    Every fact comes from :func:`bookings.gaps.find_gaps` over the
+    salon's real roster/appointment rows — nothing is computed or
+    invented here beyond presentation labels. Days are anchored to
+    the salon's today (not the viewed day): the strip answers "what
+    can we still sell next", wherever the desk is browsing.
+    """
+    days = []
+    total_count = 0
+    total_value = Decimal("0")
+    for offset, label in ((0, "Today"), (1, "Tomorrow")):
+        day = today + datetime.timedelta(days=offset)
+        rows = []
+        for member in members:
+            for gap in find_gaps(member, day):
+                rows.append({
+                    "staff_name": member.display_name,
+                    "start": gap.start,
+                    "time_label": (
+                        f"{_fmt_time(gap.start.astimezone(tz).time())} – "
+                        f"{_fmt_time(gap.end.astimezone(tz).time())}"
+                    ),
+                    "duration_minutes": gap.duration_minutes,
+                    "duration_label": _duration_label(gap.duration_minutes),
+                    "estimated_value": gap.estimated_value,
+                    "value_label": _price_label(gap.estimated_value),
+                })
+                total_count += 1
+                if gap.estimated_value is not None:
+                    total_value += gap.estimated_value
+        rows.sort(key=lambda r: (r["start"], r["staff_name"]))
+        day_value = sum(
+            (r["estimated_value"] for r in rows
+             if r["estimated_value"] is not None), Decimal("0"))
+        days.append({
+            "date": day, "label": label,
+            "date_label": _fmt_date_label(day),
+            "rows": rows, "count": len(rows),
+            "total_label": _price_label(day_value) if rows else "",
+        })
+    return {
+        "days": days,
+        "has_gaps": total_count > 0,
+        "total_count": total_count,
+        "total_value_label": _price_label(total_value) if total_count else "",
+    }
 
 
 def _day_book_context(request, *, light=False, kit=None):
@@ -1065,11 +1116,20 @@ def _day_book_context(request, *, light=False, kit=None):
     if salon is not None and not light:
         waitlist_panel = _waitlist_panel(salon, day, tz)
 
+    # The strip is about today and tomorrow, so it is built only
+    # on today's book: browsing another day must not pay for (or
+    # be shown) a different day's holes — the day book loads one
+    # day per load (perf law, webui.test_daybook_perf).
+    gaps_strip = None
+    if salon is not None and not light and day == today:
+        gaps_strip = _gaps_strip(salon, members, today, tz)
+
     context = {
         "nav_key": "daybook",
         "day": day,
         "turn_board": turn_board,
         "waitlist_panel": waitlist_panel,
+        "gaps_strip": gaps_strip,
         "prev_day": day - datetime.timedelta(days=1),
         "next_day": day + datetime.timedelta(days=1),
         "today": today,
