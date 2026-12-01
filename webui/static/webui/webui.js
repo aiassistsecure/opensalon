@@ -3147,6 +3147,8 @@
   var pickedServices = [];
   var servicesCache = [];
   var memberLevels = {};
+  var salonToday = "";
+  var returnFocus;
   var optionsLoaded = false;
   var searchTimer = null;
 
@@ -3170,6 +3172,7 @@
       }
     }
     if (!p.member || optionsLoaded) pendingPrefill = null;
+    renderReview();
   }
   window.osOpenBooking = function (prefill) {
     show();
@@ -3178,14 +3181,27 @@
   };
 
   function show() {
+    returnFocus = document.activeElement;
+    var book = document.querySelector(".book-layout");
+    $("bkDate").value = book ? book.dataset.date : salonToday;
     modal.classList.remove("hidden");
     if (!optionsLoaded) loadOptions();
     $("bkSearch").focus();
   }
   function hide() {
     modal.classList.add("hidden");
+    pendingPrefill = null;
+    clearTimeout(searchTimer);
+    setPicked(null);
+    ["bkSearch", "bkFirst", "bkLast", "bkPhone", "bkTime", "bkServiceSearch"].forEach(function (id) {
+      $(id).value = "";
+    });
+    ["bkNew", "bkResults", "bkServiceResults", "bkErr"].forEach(function (id) {
+      $(id).classList.add("hidden");
+    });
+    $("bkMember").selectedIndex = 0;
     pickedServices = [];
-    $("bkServiceSearch").value = "";
+    if (returnFocus && returnFocus.isConnected) returnFocus.focus({ preventScroll: true });
     renderPickedServices();
   }
 
@@ -3201,7 +3217,8 @@
         servicesCache = data.services || [];
         renderPickedServices();
         if ($("bkServiceSearch").value.trim()) renderServiceResults();
-        if (data.today && !$("bkDate").value) $("bkDate").value = data.today;
+        salonToday = data.today || "";
+        if (!$("bkDate").value) $("bkDate").value = salonToday;
         applyPrefill();
       })
       .catch(function () {});
@@ -3225,6 +3242,7 @@
       box.classList.add("hidden");
       box.innerHTML = "";
     }
+    renderReview();
   }
 
   $("bkSearch").addEventListener("input", function () {
@@ -3236,6 +3254,7 @@
       fetch("/daybook/clients/search/?q=" + encodeURIComponent(q))
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          if (modal.classList.contains("hidden") || $("bkSearch").value.trim() !== q || pickedClient || !$("bkNew").classList.contains("hidden")) return;
           var box = $("bkResults");
           if (!data.clients.length) {
             box.innerHTML = '<p class="book-noresults">No match — add them as a new client below.</p>';
@@ -3260,6 +3279,9 @@
   $("bkNewToggle").addEventListener("click", function () {
     setPicked(null);
     $("bkNew").classList.toggle("hidden");
+    $("bkResults").classList.add("hidden");
+    if (!$("bkNew").classList.contains("hidden")) $("bkFirst").focus();
+    renderReview();
   });
 
   /* Services are searched, not scrolled: the menu is already on
@@ -3277,7 +3299,44 @@
     }, 0);
   }
 
+  function bookingClock(mins) {
+    var h = Math.floor(mins / 60) % 24, m = mins % 60;
+    var ap = h >= 12 ? "PM" : "AM", h12 = h % 12 || 12;
+    return m
+      ? h12 + ":" + String(m).padStart(2, "0") + " " + ap
+        : h12 + " " + ap;
+  }
+
+  function renderReview() {
+    var minutes = totalServiceMinutes();
+    $("bkReview").hidden = !pickedServices.length;
+    if (!pickedServices.length) return;
+    var date = $("bkDate").value;
+    var time = $("bkTime").value;
+    var when = date ? new Date(date + "T12:00:00").toLocaleDateString(undefined, {
+      weekday: "short", month: "short", day: "numeric", year: "numeric"
+    }) : "";
+    if (time) {
+      var parts = time.split(":");
+      var start = Number(parts[0]) * 60 + Number(parts[1]);
+      var end = start + minutes;
+      when += (when ? " · " : "") + bookingClock(start) + " – " + bookingClock(end);
+      if (end >= 1440) when += " (+" + Math.floor(end / 1440) + "d)";
+    }
+    $("bkReviewWhen").textContent = when;
+    var guest = pickedClient ? pickedClient.name : "";
+    if (!$("bkNew").classList.contains("hidden")) {
+      guest = ($("bkFirst").value + " " + $("bkLast").value).trim();
+    }
+    var stylist = $("bkMember").selectedOptions[0];
+    $("bkReviewWho").textContent = [guest, stylist && stylist.text].filter(Boolean).join(" with ");
+  }
+
+  ["bkDate", "bkTime", "bkFirst", "bkLast"].forEach(function (id) {
+    $(id).addEventListener("input", renderReview);
+  });
   function renderPickedServices() {
+    renderReview();
     var box = $("bkServicePicked");
     box.innerHTML = pickedServices.map(function (service, index) {
       return '<li><div class="book-picked"><span>' + esc(service.name) +
@@ -3410,13 +3469,6 @@
       fail("Choose an earlier start so all services finish before midnight.");
       return;
     }
-    var fmtT = function (mins) {
-      var h = Math.floor(mins / 60) % 24, m = mins % 60;
-      var ap = h >= 12 ? "PM" : "AM", h12 = h % 12 || 12;
-      return m
-        ? h12 + ":" + String(m).padStart(2, "0") + " " + ap
-        : h12 + " " + ap;
-    };
     var docFacts = {
       client: pickedClient
         ? pickedClient.name
@@ -3432,7 +3484,7 @@
       end_min: endMin,
       amount: null,
       price_label: "",
-      time_label: fmtT(startMin) + " – " + fmtT(endMin),
+      time_label: bookingClock(startMin) + " – " + bookingClock(endMin),
     };
     if (window.OpenSalonShadow && window.OpenSalonShadow.ready &&
         document.querySelector(".book-layout")) {
@@ -4217,5 +4269,30 @@
   });
   document.addEventListener("keydown", function (ev) {
     if (ev.key === "Escape" && !modal.classList.contains("hidden")) close();
+  });
+})();
+
+/* Shared desk navigation and client search. */
+(function () {
+  var menu = document.getElementById("workspace-menu");
+  if (!menu) return;
+  var opener = document.querySelector(".workspace-menu-toggle");
+  opener.addEventListener("click", function () { menu.showModal(); });
+  menu.addEventListener("click", function (event) {
+    if (event.target !== menu) return;
+    var bounds = menu.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) menu.close();
+  });
+  var hint = document.getElementById("client-search-shortcut");
+  hint.textContent = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K";
+  hint.hidden = false;
+  document.addEventListener("keydown", function (event) {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" ||
+        document.querySelector("dialog[open], .book-modal:not(.hidden)")) return;
+    event.preventDefault();
+    var search = document.querySelector(".command input");
+    search.focus();
+    search.select();
   });
 })();

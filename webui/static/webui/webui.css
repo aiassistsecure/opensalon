@@ -1907,3 +1907,40 @@ body.side-collapsed .account-card { display: none; }
 .db-date-step a:first-child { left: 0; }
 .db-date-step a:last-child { right: 0; }
 .db-date-step a:hover, .db-date-step a:focus-visible { background: var(--ln2); }
+
+#bookModal { overflow-y: auto; }
+#bookModal .book-card { margin-bottom: 16px; }
+#bookModal .book-grid { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.1fr) minmax(0, 1fr); }
+.booking-review { margin: 2px 0 14px; padding: 12px 15px; border-left: 3px solid #217965; border-radius: 8px; background: #eaf5ef; color: #183c34; }
+.booking-review strong { font-size: 15px; }
+.booking-review .book-service-total { margin-top: 3px; color: #365b50; }
+@media (max-width: 540px) {
+  #bookModal { padding-top: 12px; }
+  #bookModal .book-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #bookModal .book-grid .book-field:first-child { grid-column: 1 / -1; }
+}
+
+.workspace-skip { position: fixed; z-index: 300; top: 6px; left: 8px; padding: 9px 14px; background: #fff; color: #163b34; border-radius: 6px; transform: translateY(-150%); }
+.workspace-skip:focus { transform: none; }
+.workspace-menu-toggle { display: none; }
+#workspace-menu { width: min(22rem, 92vw); max-height: 85dvh; border: 0; border-radius: 12px; padding: 18px; background: #152e2d; color: white; }
+#workspace-menu::backdrop { background: rgb(13 30 29 / 56%); }
+#workspace-menu .snav-item { color: #dce8e5; }
+.app .side { background: #152e2d; overflow-y: auto; }
+.side .snav-item { color: #d4e1dd; padding-block: 7px; border-radius: 6px; }
+.side .snav-item .ic, #workspace-menu .ic { color: #a7c9c1; }
+.side .snav-item.active, #workspace-menu .snav-item.active { background: #2d504b; color: white; border-color: #577d72; box-shadow: inset 3px 0 #8ce1bd; }
+.side .switcher { margin-top: auto; }
+.topbar .command { border-radius: 9px; box-shadow: none; }
+.page-light .topbar .command { background: #fffefa; border-color: #c7d0c8; }
+.page-light .command input { color: #213d37; }
+.page-light .command input::placeholder { color: #596962; }
+.page-light .command .kbd { color: #485b53; background: #f4f5ef; border-color: #d1d9d1; }
+.topbar .command:focus-within { outline: 2px solid #428673; outline-offset: 1px; }
+.topbar .orb { width: 15px; height: 15px; border: 2px solid #698c80; border-radius: 50%; background: none; box-shadow: none; position: relative; }
+.topbar .orb::after { content: ""; position: absolute; background: #698c80; height: 2px; width: 6px; right: -5px; bottom: -2px; transform: rotate(45deg); }
+#newApptBtn, #bookSave { background: #205c4e; box-shadow: none; border-radius: 8px; }
+#newApptBtn:hover, #bookSave:hover { background: #164b3f; }
+@media (max-width: 760px) {
+  .workspace-menu-toggle { display: inline-grid; place-items: center; flex: none; min-width: 40px; min-height: 42px; background: #f6f6ef; color: #1a433a; border: 1px solid #c7d0c8; border-radius: 8px; font-size: 20px; }
+}
