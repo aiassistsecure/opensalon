@@ -3,11 +3,29 @@
 Pure service module — no views, no UI. Appointments and online
 booking may only offer rostered time, so availability starts from
 ``RosterPattern`` windows for the weekday and subtracts the day's
-non-cancelled ``Appointment``s.
+non-cancelled ``Appointment``s. Breaks are subtracted alongside
+the appointments. This module is the single implementation both
+doors (desk bookings and online booking) share.
 
-There is no break / blocked-time model in the repo yet, so breaks
-are not subtracted; when one lands, subtract it alongside the
-appointments here.
+Processing windows (PT-2): a service's process phase does NOT
+block the stylist — while one guest's colour processes, the
+stylist can work on another guest. An existing appointment
+therefore blocks only its non-process segments (apply +
+``service_minutes`` hands-on time, then finishing); the process
+segment — starting after apply + ``service_minutes`` from the
+appointment start and lasting the effective ``processing_minutes``
+— is left free. A service with ``processing_minutes == 0`` blocks
+its full stored span, exactly as before PT-2.
+
+Phase resolution: durations are the EFFECTIVE (per-level
+resolved) ones wherever the data supports it — when the
+appointment's staff member has a ``staff_level`` and a
+``ServicePrice`` row exists for (service, that level), its
+``effective_*`` values speak; otherwise the ``Service`` defaults
+speak. Appointments with no service on file block their full
+stored span (their phases are unknowable). The same resolution
+applies to a candidate service, resolved per staff member
+against that member's level.
 
 Timezone: roster times are wall-clock times in the salon's timezone
 (``Salon.timezone``); appointment datetimes are aware and compare
@@ -18,6 +36,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bookings.models import Appointment, Break
+from saloncore.models import ServicePrice
 from team.capabilities import performer_ids
 from team.models import RosterPattern, ShiftOverride, StaffMember
 
@@ -62,6 +81,120 @@ def _merge(intervals):
     return merged
 
 
+def _phase_durations(service, price):
+    """(apply, hands-on, process, finish) minutes for ``service``.
+
+    ``price`` is the ``ServicePrice`` for one staff level or None;
+    when given, its ``effective_*`` resolution speaks, otherwise
+    the service defaults do. ``service_minutes`` (hands-on time in
+    no named phase) has no per-level override and always comes
+    from the service.
+    """
+    if price is not None:
+        return (
+            price.effective_apply_minutes,
+            service.service_minutes,
+            price.effective_processing_minutes,
+            price.effective_finishing_minutes,
+        )
+    return (
+        service.apply_minutes,
+        service.service_minutes,
+        service.processing_minutes,
+        service.finishing_minutes,
+    )
+
+
+def blocking_segments(start, apply_m, hands_m, process_m, finish_m):
+    """The [start, end) spans of one appointment that block a stylist.
+
+    Two blocking runs — apply + hands-on, then finishing — with
+    the process segment between them left unblocked. Zero-length
+    runs are dropped; when ``process_m`` is 0 the runs touch and
+    merge into the full span.
+    """
+    segments = []
+    head = apply_m + hands_m
+    if head:
+        segments.append((start, start + timedelta(minutes=head)))
+    if finish_m:
+        finish_start = start + timedelta(minutes=head + process_m)
+        segments.append((finish_start, finish_start + timedelta(minutes=finish_m)))
+    return segments
+
+
+def appointment_blocking_segments(appt, price=None):
+    """Blocking spans of an existing ``Appointment``.
+
+    ``price`` is the ``ServicePrice`` for (appt.service, the staff
+    member's level) or None — see the module docstring for the
+    resolution rule. A service-less appointment, or one whose
+    effective processing is 0, blocks its full stored span.
+    """
+    if appt.service is None:
+        return [(appt.start, appt.end)]
+    durations = _phase_durations(appt.service, price)
+    if durations[2] == 0:
+        return [(appt.start, appt.end)]
+    return blocking_segments(appt.start, *durations)
+
+
+def _placement_intervals(windows, busy, durations):
+    """FreeInterval spans in which a candidate service can start.
+
+    A candidate starting at ``s`` fits when its whole span lies
+    inside one roster window and neither of its blocking runs
+    (see :func:`blocking_segments`) overlaps a busy span — its
+    process segment may overlap busy time and other appointments'
+    process segments freely. The returned intervals encode the
+    feasible starts: a start ``s`` is feasible iff some returned
+    interval has ``interval.start <= s`` and
+    ``s + total <= interval.end``, which is exactly the check the
+    online-booking slot path performs. With processing 0 the
+    candidate's blocking runs are contiguous, so the result is
+    precisely the blocking-free intervals at least ``total`` long
+    — the pre-PT-2 behaviour.
+    """
+    apply_m, hands_m, process_m, finish_m = durations
+    total = apply_m + hands_m + process_m + finish_m
+    if total <= 0:
+        return []
+    total_td = timedelta(minutes=total)
+    runs = []
+    head = apply_m + hands_m
+    if head:
+        runs.append((0, head))
+    if finish_m:
+        runs.append((head + process_m, finish_m))
+    placements = []
+    for w_start, w_end in windows:
+        lo, hi = w_start, w_end - total_td
+        if hi < lo:
+            continue
+        ranges = [(lo, hi)]  # feasible start ranges, ends inclusive
+        for b_start, b_end in busy:
+            for offset, length in runs:
+                # The run [s+offset, s+offset+length) overlaps
+                # [b_start, b_end) iff s lies in the OPEN interval
+                # (b_start-offset-length, b_end-offset); feasible
+                # starts keep s <= its low end or s >= its high end.
+                f_lo = b_start - timedelta(minutes=offset + length)
+                f_hi = b_end - timedelta(minutes=offset)
+                kept = []
+                for r_lo, r_hi in ranges:
+                    if r_lo <= f_lo:
+                        kept.append((r_lo, min(r_hi, f_lo)))
+                    if r_hi >= f_hi:
+                        kept.append((max(r_lo, f_hi), r_hi))
+                ranges = [(a, b) for a, b in kept if a <= b]
+                if not ranges:
+                    break
+            if not ranges:
+                break
+        placements.extend((r_lo, r_hi + total_td) for r_lo, r_hi in ranges)
+    return [FreeInterval(start=s, end=e) for s, e in sorted(placements)]
+
+
 def _subtract(free, busy):
     """Return merged ``free`` intervals with merged ``busy`` removed."""
     result = list(free)
@@ -88,9 +221,14 @@ def available_slots(salon, day, service=None, *, online_only=False):
         salon: ``saloncore.Salon`` instance.
         day: a ``datetime.date`` (a datetime is reduced to its date
             in the salon timezone).
-        service: optional ``saloncore.Service``; when given, only
-            intervals at least ``service.total_minutes`` long are
-            returned.
+        service: optional ``saloncore.Service``; when given, the
+            intervals are placement intervals for that service
+            (see :func:`_placement_intervals`): only placements
+            whose blocking segments fit are returned. With no
+            processing involved this is the historical rule —
+            intervals at least ``service.total_minutes`` long.
+            When omitted, the plain blocking-free intervals are
+            returned (roster minus blocking segments and breaks).
         online_only: when True, staff with ``online_bookable=False``
             are excluded entirely; when False (default) they are
             included with ``online_bookable`` flagged False on their
@@ -147,10 +285,37 @@ def available_slots(salon, day, service=None, *, online_only=False):
     appointments = Appointment.objects.filter(
         staff_member_id__in=windows.keys(),
         start__lt=day_end, end__gt=day_start,
-    ).exclude(status=Appointment.Status.CANCELLED)
+    ).exclude(status=Appointment.Status.CANCELLED).select_related(
+        "service", "staff_member",
+    )
+    # Per-level phase resolution (module docstring): one query for
+    # every (service, level) pair this day can need — the existing
+    # appointments' pairs plus the candidate service at each
+    # member's level.
+    level_ids = {m.staff_level_id for m in staff if m.staff_level_id}
+    level_ids |= {a.staff_member.staff_level_id for a in appointments
+                  if a.staff_member.staff_level_id}
+    service_ids = {a.service_id for a in appointments if a.service_id}
+    if service is not None:
+        service_ids.add(service.pk)
+    prices = {}
+    if level_ids and service_ids:
+        for price in ServicePrice.objects.filter(
+            service_id__in=service_ids, staff_level_id__in=level_ids,
+        ).select_related("service"):
+            prices[(price.service_id, price.staff_level_id)] = price
+
+    def _price_for(service_id, level_id):
+        if service_id is None or level_id is None:
+            return None
+        return prices.get((service_id, level_id))
+
     busy = {}
     for appt in appointments:
-        busy.setdefault(appt.staff_member_id, []).append((appt.start, appt.end))
+        price = _price_for(appt.service_id, appt.staff_member.staff_level_id)
+        busy.setdefault(appt.staff_member_id, []).extend(
+            appointment_blocking_segments(appt, price)
+        )
     # Breaks are busy time too: no client, no service, but the
     # span is not bookable — paid or unpaid makes no difference
     # to the math.
@@ -160,16 +325,21 @@ def available_slots(salon, day, service=None, *, online_only=False):
     ):
         busy.setdefault(br.staff_member_id, []).append((br.start, br.end))
 
-    min_minutes = service.total_minutes if service is not None else None
     results = []
     for member in staff:
         if member.pk not in windows:
             continue
-        free = _subtract(_merge(windows[member.pk]), _merge(busy.get(member.pk, [])))
-        intervals = tuple(
-            FreeInterval(start=s, end=e) for s, e in free
-            if min_minutes is None or (e - s) >= timedelta(minutes=min_minutes)
-        )
+        member_windows = _merge(windows[member.pk])
+        member_busy = _merge(busy.get(member.pk, []))
+        if service is None:
+            free = _subtract(member_windows, member_busy)
+            intervals = tuple(FreeInterval(start=s, end=e) for s, e in free)
+        else:
+            price = _price_for(service.pk, member.staff_level_id)
+            intervals = tuple(_placement_intervals(
+                member_windows, member_busy,
+                _phase_durations(service, price),
+            ))
         results.append(StaffAvailability(
             staff_member=member,
             online_bookable=member.online_bookable,

@@ -21,6 +21,16 @@ start times a client can pick:
   ``start + service_duration <= interval.end``. Stepping restarts
   at each interval's start, so a start right after an appointment
   ends is offered even when it is off the previous interval's grid.
+* Processing windows (PT-2) come from the same delegate, never
+  re-derived here: when ``service_duration`` is a phased service
+  (a ``saloncore.Service``), it is passed to the delegate, whose
+  placement intervals already honour process phases — a start
+  whose blocking segments fall inside another appointment's
+  process window is offered, one whose blocking segments would
+  collide with another appointment's blocking segments is not.
+  A plain minutes/``timedelta`` duration carries no phases, so
+  the candidate is treated as fully blocking and must fit inside
+  a blocking-free interval.
 """
 from datetime import datetime, timedelta
 
@@ -89,8 +99,20 @@ def available_slots(staff, date, service_duration, *, step_minutes=SLOT_STEP_MIN
     if salon is None:
         return []
 
+    # A phased service object goes to the delegate so candidate
+    # placements honour processing windows (PT-2); anything else
+    # (minutes / timedelta / a total_minutes-only stub) keeps the
+    # fully-blocking treatment.
+    phased_service = (
+        service_duration
+        if hasattr(service_duration, "phases")
+        and hasattr(service_duration, "service_minutes")
+        else None
+    )
     starts = []
-    for availability in _availability_slots(salon, date, online_only=True):
+    for availability in _availability_slots(
+        salon, date, service=phased_service, online_only=True
+    ):
         if availability.staff_member_id != staff.pk:
             continue
         for interval in availability.intervals:
@@ -98,8 +120,7 @@ def available_slots(staff, date, service_duration, *, step_minutes=SLOT_STEP_MIN
             while start + duration <= interval.end:
                 starts.append(start)
                 start += step
-    starts.sort()
-    return starts
+    return sorted(set(starts))
 
 
 # Readable alias for call sites that want start times, not intervals.
