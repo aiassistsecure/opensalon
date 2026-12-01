@@ -126,7 +126,7 @@ from messaging.campaign_export import export_campaigns
 from messaging.campaign_send_detail import (
     export_campaign_send_detail,
 )
-from messaging.models import Campaign, CampaignSend, ReminderSend
+from messaging.models import Campaign, CampaignSend, ReminderSend, ReviewRequest
 from messaging.send_export import export_sends
 from saloncore.models import (
     PriceChange,
@@ -180,6 +180,7 @@ NO_STANDALONE = {
     "form_submissions",
     "patch_test_records",
     "standing_series",
+    "review_requests",
 }
 
 
@@ -364,6 +365,10 @@ class SalonDataParityTests(TestCase):
             service=self.service,
             cadence=StandingSeries.Cadence.WEEKLY, weekday=0,
             start_time=time(9, 0), start_date=date(2026, 11, 2))
+        self.review_request = ReviewRequest.objects.create(
+            sale=self.sale, client=self.client, channel="email",
+            status=ReviewRequest.Status.SENT,
+            sent_at=datetime(2026, 10, 3, 12, 0, tzinfo=UTC))
         self.no_standalone_records = {
             "resources": self.resource,
             "service_resource_requirements": self.requirement,
@@ -371,6 +376,7 @@ class SalonDataParityTests(TestCase):
             "form_submissions": self.form_submission,
             "patch_test_records": self.patch_test,
             "standing_series": self.series,
+            "review_requests": self.review_request,
         }
         self.data = self.run_bundle()
 
@@ -603,7 +609,7 @@ class SalonDataParityTests(TestCase):
 
     def test_every_bundle_section_is_accounted_for(self):
         sections = set(self.data) - {"counts"}
-        self.assertEqual(len(sections), 39)
+        self.assertEqual(len(sections), 40)
         covered = {spec[0] for spec in self.specs()}
         self.assertEqual(sections, covered | NO_STANDALONE)
         for section in sections:
@@ -656,7 +662,8 @@ class SalonDataParityTests(TestCase):
         self.assertEqual(NO_STANDALONE, {
             "resources", "service_resource_requirements",
             "form_templates", "form_submissions",
-            "patch_test_records", "standing_series"})
+            "patch_test_records", "standing_series",
+            "review_requests"})
 
     def test_no_standalone_sections_export_their_seeded_records(self):
         # Excluded from field parity, not from the bundle: each
