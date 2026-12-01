@@ -83,7 +83,11 @@
       <button type="button" class="{% if action.primary %}btn-grad grow{% else %}btn-ghost{% endif %}" data-status-action="{{ action.status }}" data-appt="{{ rail.id }}">{{ action.label }}</button>
       {% endfor %}
     </div>
-    {% if rail.status == "booked" or rail.status == "confirmed" or rail.status == "arrived" or rail.status == "in_service" %}{% if rail.stack_price_label %}
+    {% endif %}
+    {% comment %}The till stands on its own condition, never hostage to the
+    status-action list: a completed service has no status actions left, and
+    complete is exactly when the guest reaches the counter (Mark, 2026-12-01).{% endcomment %}
+    {% if rail.status == "booked" or rail.status == "confirmed" or rail.status == "arrived" or rail.status == "in_service" or rail.status == "completed" %}{% if rail.stack_price_label %}
     <div class="rail-till">
       <div class="stack-head"><span>Till</span></div>
       <div class="rail-actions">
@@ -91,6 +95,7 @@
       </div>
     </div>
     {% endif %}{% endif %}
+    {% if rail.actions %}
     <p class="rail-hint">Drag to move · Arrow keys nudge 5 min, ←/→ switch stylist · Ctrl+Z undoes a move.</p>
     {% endif %}
   {% else %}
@@ -98,7 +103,4 @@
     <div class="rail-date">Select an appointment on the book to see its detail.</div></div></div>
   {% endif %}
   </div>
-  {% if user.is_staff and perms.bookings.change_appointment %}
-    <button type="button" class="btn-ghost rail-modify">Modifications</button>
-  {% endif %}
 </aside>

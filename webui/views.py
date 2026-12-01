@@ -50,6 +50,7 @@ from bookings.models import (
 from bookings.turns import (
     call_next,
     convert_to_appointment,
+    eligible_staff,
     next_up,
     taken_map,
     waiting_queue,
@@ -142,8 +143,15 @@ _TOGGLE_TARGETS = {
 # A follow-on service starting within this gap of the previous one's
 # end belongs to the same visit (the detail rail's Service Stack).
 VISIT_GAP = datetime.timedelta(minutes=15)
+# Who cannot be offered as a checkout line. COMPLETED is
+# deliberately absent (Mark, 2026-12-01): completing a service
+# is the stylist's signal that the guest is ready — she walks
+# to the counter and the desk settles her. A completed service
+# stays checkout-eligible until a completed SALE bills it;
+# the sale, not the service status, is what closes the visit
+# (the double-billing guards in _do_checkout key off sales).
 CHECKOUT_INELIGIBLE_STATUSES = (
-    Appointment.Status.CANCELLED, Appointment.Status.COMPLETED, Appointment.Status.NO_SHOW,
+    Appointment.Status.CANCELLED, Appointment.Status.NO_SHOW,
 )
 # A receipt uses several writes on embedded NEDB. Serialize till requests
 # in the serving process so two desks cannot simultaneously sell one visit.
@@ -1115,10 +1123,7 @@ def _day_book_context(request, *, light=False, kit=None):
 
     turn_board = None
     if salon is not None and day == today and not light:
-        rostered = [col["member"] for col in staff if any(
-            band["_end"] > band["_start"] for band in col["bands"]
-        )]
-        turn_board = _turn_board(salon, day, tz, rostered)
+        turn_board = _turn_board(salon, day, tz)
 
     waitlist_panel = None
     if salon is not None and not light:
@@ -1207,7 +1212,7 @@ def _turn_actions_for(status):
     return actions
 
 
-def _turn_board(salon, day, tz, rostered):
+def _turn_board(salon, day, tz):
     """Today's FREE TURN board for ``salon``: queue, floor, rotation."""
 
     def row(entry):
@@ -1246,7 +1251,7 @@ def _turn_board(salon, day, tz, rostered):
     # count (and, inside next_up, a latest-row lookup) per member.
     taken = taken_map(salon, day)
     up = (
-        next_up(salon, day, service=head_service, taken=taken, rostered=rostered)
+        next_up(salon, day, service=head_service, taken=taken)
         if rotation_enabled
         else None
     )
@@ -1256,7 +1261,7 @@ def _turn_board(salon, day, tz, rostered):
             "taken": taken.get(member.pk, (0, None))[0],
             "is_next": up is not None and member.pk == up.pk,
         }
-        for member in rostered
+        for member in eligible_staff(salon, day)
     ]
     return {
         "waiting": [row(e) for e in waiting],
@@ -2125,8 +2130,12 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         return str(exc), None, None
     if any(a.status == Appointment.Status.CANCELLED for a in visit):
         return "appointment has been cancelled", None, None
-    if any(a.status == Appointment.Status.COMPLETED for a in visit):
-        return "visit already completed", None, None
+    # A COMPLETED service never refuses checkout (Mark,
+    # 2026-12-01): complete means the guest is at the counter
+    # ready to pay. What refuses is a completed SALE on the
+    # visit — the guard just below — so a settled visit can
+    # never be billed twice, while a finished-but-unpaid one
+    # always can.
     if any(a.status == Appointment.Status.NO_SHOW for a in visit):
         return "visit has a no-show", None, None
     related_sales = dict(

@@ -126,12 +126,14 @@
           }).join("") + "</div>" +
           '<p class="rail-hint">Drag to move · Arrow keys nudge 5 min, ←/→ switch stylist · Ctrl+Z undoes a move.</p>'
         : "") +
-      /* The till door (Mark, 2026-11-30): checkout is offered
-         from booking on — after check-in, or anytime, prepay
-         included. The endpoint still refuses a visit that
-         holds a completed or no-show appointment; the card
-         simply stops hiding the door from the states that can
-         legally settle. */
+      /* The till door (Mark, 2026-11-30; completed added
+         2026-12-01): checkout is offered from booking on —
+         after check-in, or anytime, prepay included — and
+         completing a service OPENS the door wider, never
+         closes it: complete is the stylist's "she's ready"
+         signal, the guest is walking to the counter. The
+         endpoint refuses a visit holding a no-show, and a
+         visit a completed sale has already billed. */
       ((SETTLEABLE_STATUSES[d.status] && d.stack_price_label)
         ? '<div class="rail-till"><div class="stack-head"><span>Till</span></div>' +
           '<div class="rail-actions"><button type="button" class="btn-grad grow" data-checkout data-appt="' +
@@ -156,10 +158,13 @@
   };
 
   /* The statuses whose visit can legally settle at the till:
-     the checkout endpoint's own law (it refuses only visits
-     holding a completed or no-show appointment). */
+     the checkout endpoint's own law. Completed is settleable
+     (Mark, 2026-12-01): the service is done and the guest is
+     at the counter — only a completed SALE closes a visit,
+     and the endpoint refuses on that, not on the status. */
   var SETTLEABLE_STATUSES = {
     booked: true, confirmed: true, arrived: true, in_service: true,
+    completed: true,
   };
 
   /* The till's class on a block, from the entry's sale state:
