@@ -426,6 +426,8 @@ from bookings.models import (
 from checkout.models import (
     Cashup,
     ClientMembership,
+    FeeReviewEntry,
+    NoShowFeePolicy,
     ClientPackage,
     MembershipTemplate,
     Package,
@@ -480,7 +482,7 @@ SECTIONS = (
     "packages", "client_packages", "package_redemptions",
     "membership_templates", "client_memberships",
     "form_templates", "form_submissions", "patch_test_records",
-    "standing_series",
+    "standing_series", "noshow_fee_policies", "fee_review_entries",
 )
 
 # Sections an older export file may legitimately lack entirely:
@@ -496,7 +498,8 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
                      "membership_templates", "client_memberships",
                      "form_templates", "form_submissions",
                      "patch_test_records", "resources",
-                     "service_resource_requirements", "standing_series", "locations")
+                     "service_resource_requirements", "standing_series",
+                     "locations", "noshow_fee_policies", "fee_review_entries")
 
 # Every key the exporter emits (hence the importer may consume) per
 # section. Any other key in a record is unknown (TF-11).
@@ -631,6 +634,16 @@ KNOWN_KEYS = {
                         "start_date", "end_date", "occurrence_count",
                         "active", "skipped_dates", "cancelled_on",
                         "created_at", "updated_at"},
+    "noshow_fee_policies": {"id", "salon_id", "no_show_enabled",
+                            "no_show_kind", "no_show_value",
+                            "late_cancel_enabled", "late_cancel_kind",
+                            "late_cancel_value", "late_cancel_cutoff_hours"},
+    "fee_review_entries": {"id", "salon_id", "client_id",
+                           "client_external_id", "appointment_id",
+                           "appointment_external_id", "fee_type",
+                           "service_total", "proposed_amount",
+                           "final_amount", "status", "decided_by",
+                           "decided_at", "created_at"},
 }
 
 TOP_LEVEL_KEYS = set(SECTIONS) | {"counts"}
@@ -722,6 +735,7 @@ BOOL_FIELDS = {
     "client_memberships": ("cancelled",),
     "form_templates": ("active",),
     "standing_series": ("active",),
+    "noshow_fee_policies": ("no_show_enabled", "late_cancel_enabled"),
 }
 
 
@@ -834,6 +848,10 @@ _ID_FIELDS = {
     "standing_series": ("id", "client_id", "client_external_id",
                         "staff_member_id", "staff_member_external_id",
                         "service_id", "service_external_id"),
+    "noshow_fee_policies": ("id", "salon_id"),
+    "fee_review_entries": ("id", "salon_id", "client_id",
+                           "client_external_id", "appointment_id",
+                           "appointment_external_id"),
 }
 
 # (section, field) -> model whose external_id limit governs it.
@@ -906,6 +924,10 @@ _EXTERNAL_ID_LIMITS = {
         StaffMember._meta.get_field("external_id").max_length,
     ("standing_series", "service_external_id"):
         Service._meta.get_field("external_id").max_length,
+    ("fee_review_entries", "client_external_id"):
+        Client._meta.get_field("external_id").max_length,
+    ("fee_review_entries", "appointment_external_id"):
+        Appointment._meta.get_field("external_id").max_length,
 }
 
 
@@ -1200,6 +1222,14 @@ def _validate(data):
         "standing_series": ("id", "client_id", "staff_member_id",
                             "cadence", "weekday", "start_time",
                             "start_date"),
+        "noshow_fee_policies": ("id", "salon_id", "no_show_kind",
+                                "no_show_value", "late_cancel_kind",
+                                "late_cancel_value",
+                                "late_cancel_cutoff_hours"),
+        "fee_review_entries": ("id", "salon_id", "client_id",
+                               "appointment_id", "fee_type",
+                               "service_total", "proposed_amount",
+                               "status"),
     }
     for section, fields in required.items():
         for row in data[section]:
@@ -1872,6 +1902,29 @@ def _validate(data):
         _checked_date(row["start_date"], "standing_series")
         if row.get("end_date") is not None:
             _checked_date(row["end_date"], "standing_series")
+    for row in data["noshow_fee_policies"]:
+        _check_ref(salon_ids, row["salon_id"], "salon")
+        for kind in (row["no_show_kind"], row["late_cancel_kind"]):
+            if kind not in ("flat", "percent"):
+                raise CommandError(
+                    f"Bad noshow_fee_policies kind: {kind!r}.")
+    for row in data["fee_review_entries"]:
+        _check_ref(salon_ids, row["salon_id"], "salon")
+        _check_appt_ref(
+            client_ids, client_ext_ids, row.get("client_id"),
+            row.get("client_external_id"), "client")
+        _check_appt_ref(
+            appointment_ids, appointment_ext_ids, row.get("appointment_id"),
+            row.get("appointment_external_id"), "appointment")
+        if row["fee_type"] not in ("no_show", "late_cancel"):
+            raise CommandError(
+                f"Bad fee_review_entries fee_type: {row['fee_type']!r}.")
+        if row["status"] not in ("pending", "approved", "waived", "reduced"):
+            raise CommandError(
+                f"Bad fee_review_entries status: {row['status']!r}.")
+        if row.get("decided_at") is not None:
+            _checked_datetime(
+                row["decided_at"], "fee_review_entries decided_at")
         if row.get("cancelled_on") is not None:
             _checked_date(row["cancelled_on"], "standing_series")
         for skipped in row.get("skipped_dates") or []:
@@ -4917,6 +4970,82 @@ class Command(BaseCommand):
                 defaults)
         _flush_creates(
             StandingSeries, series_part.pending, bulk_ok)
+
+        policy_part = _Partition()
+        for pol in NoShowFeePolicy.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            policy_part.seed(pol.salon_id, pol, {
+                "no_show_enabled": pol.no_show_enabled,
+                "no_show_kind": pol.no_show_kind,
+                "no_show_value": str(pol.no_show_value),
+                "late_cancel_enabled": pol.late_cancel_enabled,
+                "late_cancel_kind": pol.late_cancel_kind,
+                "late_cancel_value": str(pol.late_cancel_value),
+                "late_cancel_cutoff_hours": pol.late_cancel_cutoff_hours})
+        for row in data["noshow_fee_policies"]:
+            salon = _ref(salons, row["salon_id"], "salon")
+            defaults = {
+                "no_show_enabled": row["no_show_enabled"],
+                "no_show_kind": row["no_show_kind"],
+                "no_show_value": row["no_show_value"],
+                "late_cancel_enabled": row["late_cancel_enabled"],
+                "late_cancel_kind": row["late_cancel_kind"],
+                "late_cancel_value": row["late_cancel_value"],
+                "late_cancel_cutoff_hours": row["late_cancel_cutoff_hours"]}
+            policy_part.apply(
+                salon.pk,
+                NoShowFeePolicy(salon=salon, **{
+                    **defaults,
+                    "no_show_value": Decimal(row["no_show_value"]),
+                    "late_cancel_value": Decimal(
+                        row["late_cancel_value"])}),
+                defaults)
+        _flush_creates(NoShowFeePolicy, policy_part.pending, bulk_ok)
+
+        fee_part = _Partition()
+        for entry in FeeReviewEntry.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            fee_part.seed(
+                (entry.appointment_id, entry.fee_type, entry.status),
+                entry, {
+                    "service_total": str(entry.service_total),
+                    "proposed_amount": str(entry.proposed_amount),
+                    "final_amount": (str(entry.final_amount)
+                                     if entry.final_amount is not None
+                                     else None),
+                    "decided_by": entry.decided_by,
+                    "decided_at": entry.decided_at})
+        for row in data["fee_review_entries"]:
+            salon = _ref(salons, row["salon_id"], "salon")
+            client = _resolve_appt_ref(
+                clients, clients_by_ext, row,
+                "client_id", "client_external_id", "client")
+            appt = _resolve_appt_ref(
+                appointments, appointments_by_ext, row,
+                "appointment_id", "appointment_external_id", "appointment")
+            decided_at = (
+                _checked_datetime(row["decided_at"], "fee decided_at")
+                if row.get("decided_at") is not None else None)
+            defaults = {
+                "service_total": row["service_total"],
+                "proposed_amount": row["proposed_amount"],
+                "final_amount": row.get("final_amount"),
+                "decided_by": row.get("decided_by", ""),
+                "decided_at": decided_at}
+            fee_part.apply(
+                (appt.pk, row["fee_type"], row["status"]),
+                FeeReviewEntry(
+                    salon=salon, client=client, appointment=appt,
+                    fee_type=row["fee_type"], status=row["status"],
+                    service_total=Decimal(row["service_total"]),
+                    proposed_amount=Decimal(row["proposed_amount"]),
+                    final_amount=(Decimal(row["final_amount"])
+                                  if row.get("final_amount") is not None
+                                  else None),
+                    decided_by=row.get("decided_by", ""),
+                    decided_at=decided_at),
+                defaults)
+        _flush_creates(FeeReviewEntry, fee_part.pending, bulk_ok)
 
         self.stdout.write("IMPORT_SUMMARY " + json.dumps(
             {section: len(data[section]) for section in SECTIONS},

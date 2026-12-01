@@ -1146,3 +1146,141 @@ class ClientMembership(StrictConstraints):
         if not self.template.covers(service):
             return Decimal("0")
         return self.template.discount_percent
+
+
+class NoShowFeePolicy(StrictConstraints):
+    """One salon's no-show / late-cancel fee policy (NSF-1).
+
+    Settings and arithmetic only -- NEVER a charge. A proposed fee
+    lands in the review queue (:class:`FeeReviewEntry`) for a human
+    decision. Each fee has its own kind (flat or percent of the
+    service total), value, and enabled flag; late cancellation
+    also has its cutoff. Disabled by default.
+    """
+
+    class Kind(models.TextChoices):
+        FLAT = "flat", "Flat amount"
+        PERCENT = "percent", "Percent of service total"
+
+    salon = models.OneToOneField(
+        Salon, on_delete=models.CASCADE, related_name="noshow_fee_policy")
+    no_show_enabled = models.BooleanField(default=False)
+    no_show_kind = models.CharField(
+        max_length=20, choices=Kind.choices, default=Kind.FLAT)
+    no_show_value = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    late_cancel_enabled = models.BooleanField(default=False)
+    late_cancel_kind = models.CharField(
+        max_length=20, choices=Kind.choices, default=Kind.FLAT)
+    late_cancel_value = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    late_cancel_cutoff_hours = models.PositiveIntegerField(default=24)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(no_show_value__gte=0),
+                name="noshowfeepolicy_no_show_value_nonnegative"),
+            models.CheckConstraint(condition=models.Q(late_cancel_value__gte=0),
+                name="noshowfeepolicy_late_cancel_value_nonnegative"),
+        ]
+
+    def __str__(self):
+        return f"No-show fee policy -- {self.salon}"
+
+    @classmethod
+    def for_salon(cls, salon):
+        """Stored policy, or an unsaved disabled default."""
+        return cls.objects.filter(salon=salon).first() or cls(salon=salon)
+
+    def _fee(self, kind, value, enabled, total):
+        total = Decimal(total)
+        if not enabled or total <= 0:
+            return Decimal("0.00")
+        if kind == self.Kind.PERCENT:
+            due = (total * value / Decimal("100")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP)
+            return min(due, total)
+        return min(value, total)
+
+    def fee_for(self, fee_type, service_total):
+        """Proposed fee for ``fee_type`` on ``service_total``."""
+        if fee_type == FeeReviewEntry.FeeType.NO_SHOW:
+            return self._fee(self.no_show_kind, self.no_show_value,
+                             self.no_show_enabled, service_total)
+        if fee_type == FeeReviewEntry.FeeType.LATE_CANCEL:
+            return self._fee(self.late_cancel_kind, self.late_cancel_value,
+                             self.late_cancel_enabled, service_total)
+        return Decimal("0.00")
+
+    def is_enabled(self, fee_type):
+        if fee_type == FeeReviewEntry.FeeType.NO_SHOW:
+            return self.no_show_enabled
+        if fee_type == FeeReviewEntry.FeeType.LATE_CANCEL:
+            return self.late_cancel_enabled
+        return False
+
+    def is_late_cancel(self, start, at):
+        """True when cancelling at ``at`` is inside the cutoff."""
+        if start is None or at is None:
+            return False
+        delta = start - at
+        return delta.total_seconds() >= 0 and (
+            delta.total_seconds() < self.late_cancel_cutoff_hours * 3600)
+
+
+class FeeReviewEntry(StrictConstraints):
+    """One proposed fee awaiting review (NSF-1). Created by
+    :func:`checkout.noshow_fees.queue_fee_for_appointment`; a
+    proposal only -- ``pending`` until a human (NSF-2 UI) approves,
+    waives, or reduces it. No charging code path exists in NSF-1.
+    """
+
+    class FeeType(models.TextChoices):
+        NO_SHOW = "no_show", "No-show"
+        LATE_CANCEL = "late_cancel", "Late cancellation"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPROVED = "approved", "Approved"
+        WAIVED = "waived", "Waived"
+        REDUCED = "reduced", "Reduced"
+
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="fee_review_entries")
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="fee_review_entries")
+    appointment = models.ForeignKey(
+        "bookings.Appointment", on_delete=models.CASCADE,
+        related_name="fee_review_entries")
+    fee_type = models.CharField(max_length=20, choices=FeeType.choices)
+    service_total = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    proposed_amount = models.DecimalField(max_digits=10, decimal_places=2)
+    final_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, null=True, blank=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING)
+    decided_by = models.CharField(max_length=120, blank=True, default="")
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["appointment", "fee_type"],
+                condition=models.Q(status="pending"),
+                name="feereview_pending_once_per_appointment_type"),
+            models.CheckConstraint(
+                condition=models.Q(proposed_amount__gte=0),
+                name="feereview_proposed_nonnegative"),
+            models.CheckConstraint(
+                condition=models.Q(final_amount__isnull=True)
+                | models.Q(final_amount__gte=0),
+                name="feereview_final_nonnegative"),
+        ]
+
+    def __str__(self):
+        return (f"{self.get_fee_type_display()} fee {self.proposed_amount} "
+                f"-- {self.client} ({self.status})")

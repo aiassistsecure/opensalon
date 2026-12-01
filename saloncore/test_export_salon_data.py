@@ -90,7 +90,8 @@ class ExportSalonDataTests(TestCase):
             "package_redemptions": 0, "membership_templates": 0,
             "client_memberships": 0, "form_templates": 0,
             "form_submissions": 0, "patch_test_records": 0,
-            "standing_series": 0,
+            "standing_series": 0, "noshow_fee_policies": 0,
+            "fee_review_entries": 0,
         })
         for key, count in data["counts"].items():
             self.assertEqual(len(data[key]), count)
