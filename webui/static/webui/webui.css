@@ -2021,3 +2021,42 @@ body.side-collapsed .account-card { display: none; }
 @media (max-width: 760px) {
   .workspace-menu-toggle { display: inline-grid; place-items: center; flex: none; min-width: 40px; min-height: 42px; background: #f6f6ef; color: #1a433a; border: 1px solid #c7d0c8; border-radius: 8px; font-size: 20px; }
 }
+
+/* Size the Daybook header to the schedule pane beside the appointment rail. */
+.page-daybook .book-main { container: schedule / inline-size; }
+.page-daybook .day-head {
+  display: grid;
+  grid-template-columns: minmax(0, 17rem) minmax(0, 1fr);
+  grid-template-areas: "date week" "metrics metrics";
+  gap: 10px 14px;
+  align-items: center;
+  padding: 5px 0 10px;
+}
+.day-head .day-title-wrap { grid-area: date; width: 17rem; }
+.day-head .week {
+  grid-area: week; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px; width: 100%; max-width: 23rem;
+}
+.day-head .wpill { min-width: 0; }
+body.page-daybook .day-head .kpis {
+  grid-area: metrics; display: grid; grid-template-columns: repeat(5,minmax(0,1fr));
+  gap: 6px; margin: 0; padding: 0; width: 100%;
+}
+body.page-daybook .day-head .kpi { min-width: 0; padding: 8px 10px; }
+@container schedule (min-width: 1180px) {
+  .page-daybook .day-head {
+    grid-template-columns: 17rem minmax(16rem, .48fr) minmax(37rem, 1fr);
+    grid-template-areas: "date week metrics";
+  }
+}
+@container schedule (max-width: 600px) {
+  .page-daybook .day-head {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-areas: "date" "week" "metrics";
+  }
+  .day-head .week { max-width: none; }
+  body.page-daybook .day-head .kpis {
+    display: flex; flex-wrap: nowrap; overflow-x: auto;
+  }
+  body.page-daybook .day-head .kpi { flex: 0 0 7.5rem; }
+}
