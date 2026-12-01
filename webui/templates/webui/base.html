@@ -86,7 +86,7 @@
 </dialog>
 
 <div class="book-modal hidden" id="checkoutModal" role="dialog" aria-modal="true" aria-label="Checkout">
-  <div class="book-card">
+  <div class="book-card co-card">
     <div class="book-card-head">
       <h2>Checkout</h2>
       <button type="button" class="rail-close" id="coClose" aria-label="Close">✕</button>
@@ -95,58 +95,78 @@
       <strong>Consultation quotes</strong>
       <div id="coQuotes"></div>
     </section>
-    <div class="co-client" id="coClient"></div>
-    <div class="co-lines" id="coLines"></div>
-    <fieldset class="co-related hidden" id="coRelated">
-      <legend>Add another service from this visit</legend>
-      <div id="coExtraServices"></div>
-    </fieldset>
-    <div class="book-field">
-      <label for="coSearch">Add a product</label>
-      <input type="search" id="coSearch" placeholder="Search the retail shelf or scan a barcode…" autocomplete="off">
-      <div class="book-results hidden" id="coResults"></div>
-    </div>
-    <div class="co-lines" id="coProducts"></div>
-    <div class="book-field">
-      <label>Tender</label>
-      <div class="seg co-tender" role="group" aria-label="Tender">
-        <button type="button" class="seg-item active" data-tender="cash">Cash</button>
-        <button type="button" class="seg-item" data-tender="external">Card · salon terminal</button>
-        <button type="button" class="seg-item" data-tender="godaddy">GoDaddy · Tap to Pay</button>
+    <div class="co-grid">
+      <div class="co-panel co-panel-ticket">
+        <h3 class="co-panel-title">Ticket</h3>
+        <div class="co-client" id="coClient"></div>
+        <div class="co-lines" id="coLines"></div>
+        <fieldset class="co-related hidden" id="coRelated">
+          <legend>Add another service from this visit</legend>
+          <div id="coExtraServices"></div>
+        </fieldset>
       </div>
-    </div>
-    <div class="book-field">
-      <label for="coGiftCard">Gift card</label>
-      <input type="text" id="coGiftCard" placeholder="Card code — if the guest is paying with one" autocomplete="off">
-      <div class="co-giftcard-info hidden" id="coGiftCardInfo"></div>
-    </div>
-    <div class="book-field co-discount">
-      <label for="coTicketValue">Ticket discount</label>
-      <span class="co-discount-entry">
-        <select id="coTicketMode" aria-label="Ticket discount mode">
-          <option value="percent">%</option>
-          <option value="amount">$</option>
-        </select>
-        <input type="number" id="coTicketValue" min="0" step="0.01" placeholder="0" autocomplete="off">
-      </span>
-    </div>
-    <div class="book-field co-tip">
-      <label for="coTip">Tip</label>
-      <input type="number" id="coTip" min="0" step="0.01" placeholder="0" autocomplete="off">
-    </div>
-    <div class="co-total co-subtotal"><span>Subtotal</span><b id="coSubtotal">$0</b></div>
-    <div class="co-total co-discount-total hidden" id="coDiscountRow"><span>Discount</span><b id="coDiscountTotal">−$0</b></div>
-    <div class="co-total co-tip-total hidden" id="coTipRow"><span>Tip</span><b id="coTipTotal">+$0</b></div>
-    <div class="co-total"><span>Total</span><b id="coTotal">$0</b></div>
-    <pre class="co-receipt hidden" id="coReceipt"></pre>
-    <div class="co-emailrow hidden" id="coEmailRow">
-      <input type="email" id="coEmail" placeholder="Email the receipt to…" aria-label="Receipt email">
-      <button type="button" class="btn-ghost" id="coSendReceipt">Email receipt</button>
-    </div>
-    <p class="book-err hidden" id="coErr" role="alert"></p>
-    <div class="book-actions">
-      <button type="button" class="btn-ghost" id="coCancel">Back</button>
-      <button type="button" class="btn-grad grow" id="coComplete">Complete sale</button>
+      <div class="co-panel co-panel-retail">
+        <h3 class="co-panel-title">Retail</h3>
+        <div class="book-field">
+          <label for="coSearch">Add a product</label>
+          <input type="search" id="coSearch" placeholder="Search the retail shelf or scan a barcode…" autocomplete="off">
+          <div class="book-results hidden" id="coResults"></div>
+        </div>
+        <div class="co-lines" id="coProducts"></div>
+      </div>
+      <div class="co-panel co-panel-adjust">
+        <h3 class="co-panel-title">Adjust</h3>
+        <div class="book-field">
+          <label for="coGiftCard">Gift card</label>
+          <input type="text" id="coGiftCard" placeholder="Card code — if the guest is paying with one" autocomplete="off">
+          <div class="co-giftcard-info hidden" id="coGiftCardInfo"></div>
+        </div>
+        <div class="book-field co-discount">
+          <label for="coTicketValue">Ticket discount</label>
+          <span class="co-discount-entry">
+            <select id="coTicketMode" aria-label="Ticket discount mode">
+              <option value="percent">%</option>
+              <option value="amount">$</option>
+            </select>
+            <input type="number" id="coTicketValue" min="0" step="0.01" placeholder="0" autocomplete="off">
+          </span>
+        </div>
+        <div class="book-field co-tip">
+          <label for="coTip">Tip</label>
+          <input type="number" id="coTip" min="0" step="0.01" placeholder="0" autocomplete="off">
+          <div class="co-tip-keys" role="group" aria-label="Tip shortcuts">
+            <button type="button" data-tip-pct="15">15%</button>
+            <button type="button" data-tip-pct="18">18%</button>
+            <button type="button" data-tip-pct="20">20%</button>
+            <button type="button" data-tip-pct="0">No tip</button>
+          </div>
+        </div>
+      </div>
+      <div class="co-panel co-panel-pay">
+        <h3 class="co-panel-title">Pay</h3>
+        <div class="book-field">
+          <label>Tender</label>
+          <div class="seg co-tender" role="group" aria-label="Tender">
+            <button type="button" class="seg-item active" data-tender="cash">Cash</button>
+            <button type="button" class="seg-item" data-tender="external">Card · salon terminal</button>
+            <button type="button" class="seg-item" data-tender="godaddy">GoDaddy · Tap to Pay</button>
+          </div>
+        </div>
+        <div class="co-total co-subtotal"><span>Subtotal</span><b id="coSubtotal">$0</b></div>
+        <div class="co-total co-discount-total hidden" id="coDiscountRow"><span>Discount</span><b id="coDiscountTotal">−$0</b></div>
+        <div class="co-total co-tip-total hidden" id="coTipRow"><span>Tip</span><b id="coTipTotal">+$0</b></div>
+        <div class="co-total co-total-display"><span>Total</span><b id="coTotal">$0</b></div>
+        <pre class="co-receipt hidden" id="coReceipt"></pre>
+        <div class="co-emailrow hidden" id="coEmailRow">
+          <input type="email" id="coEmail" placeholder="Email the receipt to…" aria-label="Receipt email">
+          <button type="button" class="btn-ghost" id="coSendReceipt">Email receipt</button>
+        </div>
+        <p class="book-err hidden" id="coErr" role="alert"></p>
+        <div class="book-actions">
+          <button type="button" class="btn-ghost" id="coCancel">Back</button>
+          <button type="button" class="btn-grad grow" id="coComplete">Complete sale</button>
+        </div>
+      </div>
     </div>
     {% csrf_token %}
   </div>
