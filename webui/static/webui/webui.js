@@ -32,6 +32,8 @@
       '">' + esc(label || "—") + (overridden ? ' <span class="price-dot" aria-hidden="true">•</span>' : "") + "</button>";
   }
 
+  var quotePrefix = "Consultation quote · ";
+
   function noteBox(n, scope, apptId) {
     return '<div class="note-box"><span class="note-body">' + esc(n.body) + "</span>" +
       '<button type="button" class="note-edit" data-note-edit data-scope="' + scope +
@@ -52,7 +54,9 @@
       return noteBox(n, "appt", d.id);
     }).join("") : '<p class="rail-empty">No appointment notes.</p>') +
       '<button type="button" class="note-add" data-note-add data-scope="appt" data-appt="' +
-      esc(d.id) + '">+ Add note</button>';
+      esc(d.id) + '">+ Add note</button> ' +
+      '<button type="button" class="note-add" data-add-quote data-appt="' +
+      esc(d.id) + '">Record consultation quote</button>';
     var clientNotes = (d.client_notes.length ? d.client_notes.map(function (n) {
       return noteBox(n, "client", d.id);
     }).join("") : '<p class="rail-empty">No client record notes.</p>') +
@@ -683,6 +687,14 @@
     if (noteId != null) wrap.dataset.noteId = noteId;
     anchor.closest(".note-box, .rpanel").appendChild(wrap);
     var input = wrap.querySelector(".note-input");
+    if (anchor.hasAttribute("data-add-quote") ||
+        (scope === "appt" && currentBody && currentBody.startsWith(quotePrefix))) {
+      if (currentBody) input.value = currentBody.slice(quotePrefix.length);
+      wrap.dataset.quote = "true";
+      input.setAttribute("aria-label", "Consultation quote");
+      input.placeholder = "Enter the quoted range or the change the guest approved.";
+      wrap.querySelector("[data-note-save]").textContent = "Save quote";
+    }
     input.focus();
   }
 
@@ -1047,6 +1059,11 @@
           );
           return;
         }
+        var quoteAdd = event.target.closest("[data-add-quote]");
+        if (quoteAdd) {
+          openNoteEditor(quoteAdd, "appt", null, quoteAdd.dataset.appt, "");
+          return;
+        }
         var noteAdd = event.target.closest("[data-note-add]");
         if (noteAdd) {
           openNoteEditor(noteAdd, noteAdd.dataset.scope, null, noteAdd.dataset.appt, "");
@@ -1060,7 +1077,7 @@
           commitNote(
             editor.dataset.scope,
             editor.dataset.noteId ? parseInt(editor.dataset.noteId, 10) : null,
-            body, editor.dataset.appt
+            editor.dataset.quote ? quotePrefix + body : body, editor.dataset.appt
           );
           return;
         }
@@ -2114,6 +2131,21 @@
     return total;
   }
 
+  function renderConsultationQuotes(lines) {
+    var quotes = coEl("coQuotes");
+    quotes.replaceChildren();
+    lines.forEach(function (line) {
+      var card = payloads[line.id];
+      (card && card.appt_notes || []).forEach(function (note) {
+        if (!note.body.startsWith(quotePrefix)) return;
+        var row = document.createElement("p");
+        row.textContent = line.service + " · " + note.body.slice(quotePrefix.length);
+        quotes.appendChild(row);
+      });
+    });
+    quotes.parentElement.hidden = !quotes.childElementCount;
+  }
+
   function coRender() {
     var d = payloads[coState.appt];
     if (!d) {
@@ -2147,6 +2179,10 @@
         '> <span>' + esc(item.service) + ' · ' + esc(item.staff_name) + ' · ' +
         esc(item.time_label) + '</span><b>' + esc(item.price_label || "Unpriced") + '</b></label>';
     }).join("");
+    var selectedExtras = (d.additional_services || []).filter(function (line) {
+      return coState.additionalAppointments && coState.additionalAppointments[line.id];
+    });
+    renderConsultationQuotes((d.stack || []).concat(selectedExtras));
     /* The receipt's address comes from the client's card,
        every time (founder, 2026-11-02): the row is here from
        the moment the modal opens, prefilled where the card
@@ -2247,6 +2283,7 @@
     document.querySelectorAll(".co-tender .seg-item").forEach(function (b) {
       b.classList.toggle("active", b.dataset.tender === "cash");
     });
+    renderConsultationQuotes([]);
     coRender();
     armCheckout();
     coEl("checkoutModal").classList.remove("hidden");

@@ -657,6 +657,27 @@ class CardEditTests(WritePathTests):
         appt.refresh_from_db()
         self.assertEqual(appt.price_override, Decimal("88.00"))
 
+    def test_consultation_quotes_follow_visit_lines_to_the_till(self):
+        first = self._make_appt()
+        second = self._make_appt(start_hour=11, end_hour=12)
+        quoted = ["Consultation quote · Partial highlights $110–130",
+                  "Consultation quote · Guest approved balayage at $165"]
+        for body in quoted:
+            self.assertEqual(self._post("webui:daybook_note", {
+                "appointment_id": second.pk, "scope": "appt", "body": body,
+            }).status_code, 200)
+        page = self.client.get(reverse("webui:daybook"), {"date": "2026-11-02"})
+        self.assertContains(page, "Record consultation quote")
+        self.assertContains(page, 'id="coQuotes"')
+        cards = page.context["rail_data"]
+        self.assertEqual({line["id"] for line in cards[first.pk]["stack"]},
+                         {first.pk, second.pk})
+        self.assertEqual([note["body"] for note in cards[second.pk]["appt_notes"]],
+                         list(reversed(quoted)))
+        self.assertFalse(cards[first.pk]["appt_notes"])
+        second.refresh_from_db()
+        self.assertIsNone(second.price_override)
+
     def test_notes_two_kinds_never_blur(self):
         appt = self._make_appt()
         other = self._make_appt(start_hour=12, end_hour=13)
