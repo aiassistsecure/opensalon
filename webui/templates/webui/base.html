@@ -31,6 +31,7 @@
       <a class="snav-item {% if nav_key == 'automations' %}active{% endif %}" href="{% url 'webui:automations' %}" title="Automations"><span class="ic">⚡</span><span class="lbl">Automations</span></a>
       <a class="snav-item {% if nav_key == 'fee_review' %}active{% endif %}" href="{% url 'webui:fee_review' %}" title="Fee Review"><span class="ic">§</span><span class="lbl">Fee Review</span></a>
       <a class="snav-item {% if nav_key == 'insights' %}active{% endif %}" href="{% url 'webui:insights' %}" title="Insights"><span class="ic">▥</span><span class="lbl">Insights</span></a>
+      <a class="snav-item {% if nav_key == 'payroll' %}active{% endif %}" href="{% url 'webui:payroll' %}" title="Payroll"><span class="ic">$</span><span class="lbl">Payroll</span></a>
       <a class="snav-item {% if nav_key == 'settings' %}active{% endif %}" href="{% url 'webui:settings' %}" title="Settings"><span class="ic">⚙</span><span class="lbl">Settings</span></a>
     </nav>
     <div class="ai-card">
@@ -282,6 +283,7 @@
   <a class="tab {% if nav_key == 'pricebook' %}active{% endif %}" href="{% url 'webui:pricebook' %}"><span class="ic">✂</span>Services</a>
   <a class="tab {% if nav_key == 'team' %}active{% endif %}" href="{% url 'webui:team' %}"><span class="ic">◉</span>Team</a>
   <a class="tab {% if nav_key == 'insights' %}active{% endif %}" href="{% url 'webui:insights' %}"><span class="ic">▥</span>Insights</a>
+  <a class="tab {% if nav_key == 'payroll' %}active{% endif %}" href="{% url 'webui:payroll' %}"><span class="ic">$</span>Payroll</a>
 </nav>
 </body>
 </html>

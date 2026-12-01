@@ -2,3 +2,4 @@ Django>=5.1,<6.0
 psycopg[binary]>=3.2
 waitress>=3.0,<4.0
 whitenoise>=6.0,<7.0
+reportlab>=4.2,<5.0
