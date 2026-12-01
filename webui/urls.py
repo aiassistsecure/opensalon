@@ -56,6 +56,7 @@ urlpatterns = [
         name="insights_export",
     ),
     path("payroll/", views.payroll_page, name="payroll"),
+    path("payroll/assign-credit/", views.payroll_assign_credit, name="payroll_assign_credit"),
     path("payroll/export.csv", views.payroll_export_csv, name="payroll_export_csv"),
     path("payroll/export.pdf", views.payroll_export_pdf, name="payroll_export_pdf"),
     path("pos/", views.pos, name="pos"),

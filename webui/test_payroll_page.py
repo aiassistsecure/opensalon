@@ -93,3 +93,33 @@ class PayrollPageTests(TestCase):
         self.assertEqual(response["Content-Type"], "application/pdf")
         self.assertTrue(response.content.startswith(b"%PDF"))
         self.assertGreater(len(response.content), 1000)
+
+    def test_review_unmatched_line_before_export(self):
+        from django.contrib.auth import get_user_model
+        from urllib.parse import urlencode
+
+        AttendanceRecord.objects.all().delete()
+        self.dawn.daily_service_goal = Decimal("450")
+        self.dawn.save()
+        sale = Sale.objects.create(salon=self.salon, status=Sale.Status.COMPLETED)
+        Sale.objects.filter(pk=sale.pk).update(completed_at=at(MON, 12))
+        item = SaleItem.objects.create(sale=sale, kind="service", description="Imported color",
+                                       quantity=1, unit_price=Decimal("105"))
+        url = reverse("webui:payroll_assign_credit") + "?" + urlencode(RANGE)
+        assignment = {"line": item.pk, "stylist": self.dawn.pk}
+        self.assertEqual(self.client.post(url, assignment).status_code, 403)
+        admin = get_user_model().objects.create_superuser("deskadmin", password="testing")
+        self.client.force_login(admin)
+        page = self.client.get(reverse("webui:payroll"), RANGE)
+        for label in ("Imported color", "$105", "$450", "Pending time", "Assign credit"):
+            self.assertContains(page, label)
+        for fmt in ("csv", "pdf"):
+            self.assertEqual(self.client.get(reverse("webui:payroll_export_" + fmt), RANGE).status_code, 409)
+        self.assertEqual(self.client.post(url, assignment).status_code, 302)
+        item.refresh_from_db()
+        self.assertEqual(item.performed_by_id, self.dawn.pk)
+        self.assertEqual(self.client.post(url, assignment).status_code, 409)
+        page = self.client.get(reverse("webui:payroll"), RANGE)
+        self.assertContains(page, "$1,305")
+        self.assertNotContains(page, "Assign credit")
+        self.assertEqual(self.client.get(reverse("webui:payroll_export_csv"), RANGE).status_code, 200)

@@ -1,4 +1,5 @@
 {% extends "webui/base.html" %}
+{% load tz %}
 {% block title %}Payroll{% endblock %}
 {% block body_class %}page-light{% endblock %}
 {% block content %}
@@ -24,19 +25,42 @@
     <button type="submit" class="btn-ghost">Apply range</button>
   </form>
   <span class="rep-active">{{ range_start|date:"M j, Y" }} — {{ range_end|date:"M j, Y" }}</span>
+  {% if report.unresolved_lines %}<a href="#payroll-review">Review service credit to unlock exports</a>{% else %}
   <a class="btn-ghost" href="{% url 'webui:payroll_export_csv' %}?{{ export_query }}">Export CSV</a>
   <a class="btn-ghost" href="{% url 'webui:payroll_export_pdf' %}?{{ export_query }}">Export PDF</a>
+  {% endif %}
 </div>
 
+{% if report.unresolved_lines %}
+<details id="payroll-review" open>
+  <summary>Unattributed service revenue · {{ unattributed_label }} · {{ report.unresolved_lines|length }} line{{ report.unresolved_lines|length|pluralize }}</summary>
+  <table class="price-table">
+    <thead><tr><th>Sale</th><th>Date</th><th>Guest</th><th>Service</th><th>Credit</th><th>Assign stylist</th></tr></thead>
+    <tbody>{% for item in report.unresolved_lines %}<tr>
+      <td>#{{ item.sale_id }}</td><td>{% with stamp=item.sale.completed_at|default:item.sale.created_at %}{{ stamp|timezone:payroll_timezone|date:"M j, Y · g:i A" }}{% endwith %}</td><td>{{ item.sale.client|default:"Guest not recorded" }}</td>
+      <td>{{ item.description|default:"Service" }} · line #{{ item.pk }}</td><td>${{ item.line_total|floatformat:2 }}</td>
+      <td>{% if perms.checkout.change_saleitem %}
+        <form method="post" action="{% url 'webui:payroll_assign_credit' %}?{{ export_query }}">{% csrf_token %}
+          <input type="hidden" name="line" value="{{ item.pk }}">
+          <select required name="stylist" aria-label="Stylist for sale line {{ item.pk }}">
+            <option value="">Choose stylist</option>
+            {% for member in credit_staff %}<option value="{{ member.pk }}">{{ member.display_name }}</option>{% endfor %}
+          </select><button type="submit" class="btn-ghost">Assign credit</button>
+        </form>
+      {% else %}<a href="{% url 'admin:login' %}?next={{ request.get_full_path|urlencode }}">Sign in to assign credit</a>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+</details>
+{% endif %}
 {% if rows %}
 <table class="price-table">
   <thead>
     <tr>
       <th>Stylist</th>
       <th>Days</th>
-      <th>Period goal</th>
+      <th>Daily goal</th><th>Period goal</th>
       <th>Services</th>
-      <th>Goal</th>
+      <th>Goal met?</th>
       <th>Basis</th>
       <th>Rate</th>
       <th>Time paid</th>
@@ -51,7 +75,7 @@
     <tr>
       <td>{{ row.name }}</td>
       <td>{{ row.days }}</td>
-      <td>{{ row.goal_label }}</td>
+      <td>{{ row.daily_goal_label }}</td><td>{{ row.goal_label }}</td>
       <td>{{ row.revenue_label }}</td>
       <td>{{ row.met_label }}</td>
       <td>{{ row.basis_label }}</td>
@@ -66,7 +90,7 @@
   </tbody>
   <tfoot>
     <tr>
-      <td>Totals</td>
+      <td>Totals</td><td></td>
       <td></td>
       <td></td>
       <td>{{ total_revenue_label }}</td>
@@ -81,9 +105,6 @@
     </tr>
   </tfoot>
 </table>
-{% if has_unattributed %}
-<p class="page-msg" role="status">Unattributed service revenue: {{ unattributed_label }} — completed sales no stylist could be credited for. Not included in anyone's pay.</p>
-{% endif %}
 {% if has_unattributed_tips %}
 <p class="page-msg" role="status">Unattributed tips: {{ unattributed_tips_label }} — tips on completed sales no stylist could be credited for. Not included in anyone's pay.</p>
 {% endif %}
