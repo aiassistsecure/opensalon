@@ -1238,6 +1238,59 @@
   var previewRaf = false;
   var lastAgendaSig = "";
 
+  /* ---- live floor: the changed-block seam ----
+     The day book refreshes live without a reload: the poll
+     (below) re-fetches the day's pack, and the blocks that
+     changed are applied to the DOM in place — added blocks
+     are built, moved or edited blocks are repainted, vanished
+     blocks are removed; the layout itself is never torn down.
+     diffDayEntries is the pure heart of that apply step: it
+     classifies one day's entries against the previous snapshot
+     into added / updated / removed, touching no DOM and no
+     model, so the classification can be unit-tested on its
+     own. The poll snapshots the day before buildModel runs,
+     diffs after, and hands the result to syncFromModel via
+     pollChange (syncFromModel's pinned no-arg shape stands). */
+  var LIVE_FLOOR_POLL_MS = 25000;
+  var LIVE_FLOOR_FIELDS = ["staff_id", "start_min", "end_min", "status",
+    "cat", "client", "service", "price_label", "amount", "is_new"];
+  var pollChange = null;
+
+  function diffDayEntries(prevEntries, nextEntries) {
+    var prev = {}, seen = {}, added = [], updated = [], removed = [];
+    (prevEntries || []).forEach(function (e) { prev[e.id] = e; });
+    (nextEntries || []).forEach(function (e) {
+      seen[e.id] = true;
+      var before = prev[e.id];
+      if (!before) { added.push(e); return; }
+      for (var i = 0; i < LIVE_FLOOR_FIELDS.length; i++) {
+        if (before[LIVE_FLOOR_FIELDS[i]] !== e[LIVE_FLOOR_FIELDS[i]]) {
+          updated.push(e);
+          return;
+        }
+      }
+    });
+    (prevEntries || []).forEach(function (e) {
+      if (!seen[e.id]) removed.push(e.id);
+    });
+    return { added: added, updated: updated, removed: removed };
+  }
+
+  /* Entries are mutated in place by the store's record events,
+     so a snapshot the diff can trust must copy each entry
+     before the model is touched. */
+  function snapshotDayEntries(entries) {
+    return (entries || []).map(function (e) {
+      return Object.assign({}, e);
+    });
+  }
+
+  window.OpenSalonLiveFloor = {
+    diffDayEntries: diffDayEntries,
+    snapshotDayEntries: snapshotDayEntries,
+    pollMs: LIVE_FLOOR_POLL_MS,
+  };
+
   function buildModel(pack, forDate) {
     if (pack && pack.days) {
       var storeLive = window.OpenSalonShadow && window.OpenSalonShadow.ready;
@@ -1521,6 +1574,24 @@
     entries.forEach(function (e) {
       (byStaff[e.staff_id] = byStaff[e.staff_id] || []).push(e);
     });
+    /* Live floor: when the poll handed over its diff, the
+       removals it classified are applied by id first — a block
+       the day no longer holds leaves before anything is
+       painted. The per-column scan below stays as the safety
+       net, additions are built by the guarded creation loop
+       (exactly the entries the document lacks), and updates
+       are painted by repaintDay. */
+    var change = pollChange;
+    pollChange = null;
+    if (change) {
+      window.OpenSalonLiveFloor.lastChange = change;
+      change.removed.forEach(function (id) {
+        var gone = layoutEl.querySelector(
+          '.appt-block[data-appt="' + id + '"]'
+        );
+        if (gone) gone.remove();
+      });
+    }
     layoutEl.querySelectorAll(".db-column").forEach(function (col) {
       var list = byStaff[col.dataset.member] || [];
       var wantIds = {};
@@ -2663,8 +2734,18 @@
         var storePending = window.OpenSalonShadow && window.OpenSalonShadow.ready &&
           window.OpenSalonShadow.pending();
         if (Object.keys(shadowPending).length || shadowTimer || storePending) return;
+        /* Live floor: snapshot the day as painted BEFORE the
+           model is touched, then classify what the pack
+           changed — the reconcile below applies exactly that
+           classification to the DOM in place. */
+        var prevEntries = snapshotDayEntries(
+          model.days && model.days[requestedDate]
+        );
         packVersion = data.version;
         buildModel(data, requestedDate);
+        pollChange = diffDayEntries(
+          prevEntries, (model.days && model.days[requestedDate]) || []
+        );
         if (!initial && !moved && !staleAnchor) return;
         if (!syncFromModel() && !initial) {
           refreshDay(railEl ? railEl.getAttribute("data-current") : null);
@@ -2676,11 +2757,33 @@
         if (requestedDate !== currentDate) pollPack();
       });
   }
+  /* Live floor polling runs only while the tab is visible:
+     hiding the tab stops the timer outright (no fetches fire
+     into a hidden page, and pollPack's own document.hidden
+     check stands as the second guard), and showing it again
+     polls at once and restarts the interval. */
+  var pollTimer = null;
+  function startPolling() {
+    if (pollTimer !== null || document.hidden) return;
+    pollTimer = setInterval(pollPack, LIVE_FLOOR_POLL_MS);
+  }
+  function stopPolling() {
+    if (pollTimer === null) return;
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  window.OpenSalonLiveFloor.startPolling = startPolling;
+  window.OpenSalonLiveFloor.stopPolling = stopPolling;
   if (layoutEl) {
     pollPack();
-    setInterval(pollPack, 25000);
+    startPolling();
     document.addEventListener("visibilitychange", function () {
-      if (!document.hidden) pollPack();
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        pollPack();
+        startPolling();
+      }
     });
   }
 
