@@ -1871,6 +1871,51 @@ def _checkout_id(value):
     return pk
 
 
+def _till_discount(spec, base):
+    """One till discount entry (DISC-1) as an amount against ``base``.
+
+    ``spec`` is ``{"mode": "percent"|"amount", "value": ...}`` from
+    the checkout panel: a percent converts against ``base`` (the
+    line's or the ticket's subtotal), an amount is taken as-is.
+    The result is only ever written through the existing discount
+    fields / ``checkout.sales.apply_discount`` — no new path. The
+    engine rule is enforced here, before any sale exists: never
+    negative, a percent never over 100, and never more than the
+    amount discounted.
+    """
+    if spec is None:
+        return Decimal("0.00")
+    if not isinstance(spec, dict):
+        raise ValueError("bad discount")
+    mode = str(spec.get("mode") or "amount")
+    raw = spec.get("value")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return Decimal("0.00")
+    if isinstance(raw, (bool, float)):
+        raise ValueError("bad discount")
+    try:
+        value = Decimal(raw)
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError("bad discount") from None
+    if value < 0:
+        raise ValueError("discount_amount must not be negative")
+    if mode == "percent":
+        if value > 100:
+            raise ValueError("discount percent must not exceed 100")
+        amount = (base * value / Decimal("100")).quantize(
+            Decimal("0.01"), rounding="ROUND_HALF_UP"
+        )
+    elif mode == "amount":
+        amount = value.quantize(Decimal("0.01"), rounding="ROUND_HALF_UP")
+    else:
+        raise ValueError("bad discount mode")
+    if amount > base:
+        raise ValueError(
+            "discount_amount must not exceed the amount it discounts"
+        )
+    return amount
+
+
 def _checkout_visit(appt, additional_ids):
     """Expand the default stack only with explicitly requested adjacent lines."""
     visit = _visit_for(appt)
@@ -2129,25 +2174,76 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         if product is None:
             return "no such product", None, None
         product_lines.append((product, qty))
-    sale = Sale.objects.create(salon=salon, client=appt.client)
+    # Till discounts (DISC-1): per-line entries keyed by appointment
+    # id for services and carried on each product line, plus one
+    # whole-ticket entry. Every figure is resolved and validated
+    # here, before any sale exists, then written through the
+    # existing discount_amount fields / apply_discount below.
     want_membership = bool(payload.get("apply_membership"))
+    try:
+        raw_line_discounts = payload.get("line_discounts") or {}
+        if not isinstance(raw_line_discounts, dict):
+            raise ValueError("bad discount")
+        service_discounts = {}
+        for a, amount in service_lines:
+            discount = Decimal("0")
+            membership = None
+            if want_membership:
+                membership, discount = membership_discount(
+                    appt.client, a.service, amount
+                )
+            manual = _till_discount(
+                raw_line_discounts.get(str(a.pk)), amount
+            )
+            if discount + manual > amount:
+                raise ValueError(
+                    "discount_amount must not exceed the amount it discounts"
+                )
+            service_discounts[a.pk] = (membership, discount + manual, discount)
+        product_discounts = []
+        raw_products = payload.get("products") or []
+        for (product, qty), raw in zip(product_lines, raw_products):
+            spec = raw.get("discount") if isinstance(raw, dict) else None
+            if spec is None and isinstance(raw, dict) and (
+                raw.get("discount_mode") or raw.get("discount_value")
+            ):
+                spec = {
+                    "mode": raw.get("discount_mode"),
+                    "value": raw.get("discount_value"),
+                }
+            product_discounts.append(
+                _till_discount(spec, product.price * qty)
+            )
+        gross = sum(
+            (amount for _a, amount in service_lines), Decimal("0")
+        ) + sum(
+            (p.price * qty for p, qty in product_lines), Decimal("0")
+        )
+        line_discount_total = sum(
+            (entry[1] for entry in service_discounts.values()), Decimal("0")
+        ) + sum(product_discounts, Decimal("0"))
+        ticket_spec = payload.get("ticket_discount")
+        ticket_amount = _till_discount(ticket_spec, gross)
+        if ticket_amount > gross - line_discount_total:
+            raise ValueError(
+                "discount_amount must not exceed the amount it discounts"
+            )
+    except ValueError as exc:
+        return str(exc), None, None
+    sale = Sale.objects.create(salon=salon, client=appt.client)
     appt_line_total = Decimal("0")
     for a, amount in service_lines:
         description = a.service.name if a.service else a.service_name
-        discount = Decimal("0")
-        if want_membership:
-            membership, discount = membership_discount(
-                appt.client, a.service, amount
+        membership, discount, membership_part = service_discounts[a.pk]
+        if membership_part > 0:
+            percent = membership.template.discount_percent
+            percent_label = (
+                str(int(percent)) if percent == int(percent)
+                else str(percent.normalize())
             )
-            if discount > 0:
-                percent = membership.template.discount_percent
-                percent_label = (
-                    str(int(percent)) if percent == int(percent)
-                    else str(percent.normalize())
-                )
-                description = (
-                    f"{description} (membership −{percent_label}%)"
-                )
+            description = (
+                f"{description} (membership −{percent_label}%)"
+            )
         SaleItem.objects.create(
             sale=sale,
             kind=SaleItem.Kind.SERVICE,
@@ -2161,7 +2257,9 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         )
         if a.pk == appt.pk:
             appt_line_total = amount - discount
-    for product, qty in product_lines:
+    for (product, qty), product_discount in zip(
+        product_lines, product_discounts
+    ):
         SaleItem.objects.create(
             sale=sale,
             kind=SaleItem.Kind.PRODUCT,
@@ -2169,7 +2267,16 @@ def _do_checkout(appt, payload, *, lock_rows=False):
             description=product.name,
             unit_price=product.price,
             quantity=qty,
+            discount_amount=product_discount,
         )
+    if ticket_spec is not None:
+        from checkout.sales import apply_discount
+
+        try:
+            apply_discount(sale, ticket_amount)
+        except ValueError as exc:
+            sale.delete()
+            return str(exc), None, None
     # Deposits settle first: the amount still due is the total
     # less what the visit already has on file.
     deposit_applied = min(held_total(visit), sale.total)
@@ -2296,6 +2403,12 @@ def day_book_checkout(request):
                 "sale_id": sale.pk,
                 "total": str(sale.total),
                 "total_label": _price_label(sale.total),
+                "subtotal": str(sale.subtotal),
+                "discount_total": str(sale.discount_total),
+                "discount_total_label": (
+                    _price_label(sale.discount_total)
+                    if sale.discount_total else ""
+                ),
                 "pending": True,
                 "tender": "godaddy",
                 "key_in_amount": _price_label(pending.amount),
@@ -2324,6 +2437,11 @@ def day_book_checkout(request):
             "sale_id": sale.pk,
             "total": str(sale.total),
             "total_label": _price_label(sale.total),
+            "subtotal": str(sale.subtotal),
+            "discount_total": str(sale.discount_total),
+            "discount_total_label": (
+                _price_label(sale.discount_total) if sale.discount_total else ""
+            ),
             "deposit_applied": str(applied),
             "deposit_applied_label": (
                 _price_label(applied) if applied else ""

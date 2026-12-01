@@ -2102,8 +2102,48 @@
      settle, the book re-reads the truth like after any drain. */
   var coState = {
     appt: null, tender: "cash", products: {}, servicePerformers: {}, additionalAppointments: {},
+    lineDiscounts: {}, ticketDiscount: { mode: "percent", value: "" },
     settled: false,
   };
+
+  /* Till discounts (DISC-1): a mode (% or $) + value per line and
+     one for the whole ticket. A percent converts against that
+     line's / the ticket's subtotal; the server writes the amount
+     through the existing discount fields and rejects anything
+     over the amount discounted — this math only previews it. */
+  function coDiscountAmount(mode, value, base) {
+    var v = parseFloat(value) || 0;
+    if (v <= 0 || base <= 0) return 0;
+    var amount = mode === "percent" ? base * v / 100 : v;
+    return Math.round(amount * 100) / 100;
+  }
+
+  function coTotals() {
+    var gross = 0, discount = 0;
+    coServiceLines(payloads[coState.appt]).forEach(function (item) {
+      var base = parseFloat(item.price || "0") || 0;
+      var spec = coState.lineDiscounts[item.id] || {};
+      gross += base;
+      discount += coDiscountAmount(spec.mode, spec.value, base);
+    });
+    Object.keys(coState.products).forEach(function (id) {
+      var p = coState.products[id];
+      var base = p.price * p.qty;
+      gross += base;
+      discount += coDiscountAmount(p.discMode, p.discValue, base);
+    });
+    var ticket = coState.ticketDiscount || {};
+    discount += coDiscountAmount(ticket.mode, ticket.value, gross);
+    return { gross: gross, discount: discount, total: Math.max(0, gross - discount) };
+  }
+
+  function coUpdateTotals() {
+    var t = coTotals();
+    if (coEl("coSubtotal")) coEl("coSubtotal").textContent = coMoney(t.gross);
+    if (coEl("coDiscountTotal")) coEl("coDiscountTotal").textContent = "−" + coMoney(t.discount);
+    if (coEl("coDiscountRow")) coEl("coDiscountRow").classList.toggle("hidden", !t.discount);
+    coEl("coTotal").textContent = coMoney(t.total);
+  }
   var coTimer = null;
 
   function coEl(id) { return document.getElementById(id); }
@@ -2119,16 +2159,18 @@
     }));
   }
 
-  function coTotal() {
-    var total = 0;
-    coServiceLines(payloads[coState.appt]).forEach(function (item) {
-      total += parseFloat(item.price || "0") || 0;
-    });
-    Object.keys(coState.products).forEach(function (id) {
-      var p = coState.products[id];
-      total += p.price * p.qty;
-    });
-    return total;
+  function coTotal() { return coTotals().total; }
+
+  function coDiscountControls(kind, key, spec) {
+    spec = spec || {};
+    var mode = spec.mode || "percent";
+    return '<span class="co-discount-entry"><select data-co-' + kind + '-mode="' +
+      esc(key) + '" aria-label="Discount mode"><option value="percent"' +
+      (mode === "percent" ? " selected" : "") + '>%</option><option value="amount"' +
+      (mode === "amount" ? " selected" : "") + '>$</option></select>' +
+      '<input type="number" min="0" step="0.01" data-co-' + kind + '-value="' +
+      esc(key) + '" value="' + esc(spec.value || "") +
+      '" placeholder="Discount" aria-label="Discount"></span>';
   }
 
   function renderConsultationQuotes(lines) {
@@ -2167,6 +2209,7 @@
       }).join("");
       return '<div class="co-line co-service-line"><span>' + esc(item.service) +
         '</span><b>' + esc(item.price_label) + '</b>' +
+        coDiscountControls("disc", item.id, coState.lineDiscounts[item.id]) +
         '<label class="co-performer"><span>Performed by</span><select data-co-performer="' +
         esc(item.id) + '" aria-label="Performed by for ' + esc(item.service) + '">' +
         options + '</select></label></div>';
@@ -2200,12 +2243,13 @@
       var p = coState.products[id];
       return '<div class="co-line"><span>' + esc(p.name) +
         ' <span class="co-qty">× ' + p.qty + "</span></span>" +
+        coDiscountControls("pdisc", id, { mode: p.discMode, value: p.discValue }) +
         '<span class="co-line-r"><b>' + coMoney(p.price * p.qty) + "</b>" +
         '<button type="button" class="co-step" data-co-dec="' + id + '" aria-label="One less">−</button>' +
         '<button type="button" class="co-step" data-co-inc="' + id + '" aria-label="One more">+</button>' +
         '<button type="button" class="co-step" data-co-del="' + id + '" aria-label="Remove">✕</button></span></div>';
     }).join("");
-    coEl("coTotal").textContent = coMoney(coTotal());
+    coUpdateTotals();
   }
 
   /* The sale arms only on the true payload: a server-named
@@ -2262,8 +2306,11 @@
     if (!coEl("checkoutModal")) return;
     coState = {
       appt: apptId, tender: "cash", products: {}, servicePerformers: {}, additionalAppointments: {},
+      lineDiscounts: {}, ticketDiscount: { mode: "percent", value: "" },
       settled: false,
     };
+    if (coEl("coTicketValue")) coEl("coTicketValue").value = "";
+    if (coEl("coTicketMode")) coEl("coTicketMode").value = "percent";
     coEl("coErr").classList.add("hidden");
     coEl("coReceipt").classList.add("hidden");
     var emailRow0 = coEl("coEmailRow");
@@ -2305,6 +2352,36 @@
       var field = event.target.closest("[data-co-performer]");
       if (field) coState.servicePerformers[field.dataset.coPerformer] = field.value;
     });
+    /* Discount entries update the preview totals only — a full
+       re-render would steal the field being typed in. */
+    function coDiscountEvent(event) {
+      var mode = event.target.closest("[data-co-disc-mode]");
+      var value = event.target.closest("[data-co-disc-value]");
+      var pmode = event.target.closest("[data-co-pdisc-mode]");
+      var pvalue = event.target.closest("[data-co-pdisc-value]");
+      var key = null, spec = null;
+      if (mode) { key = mode.dataset.coDiscMode; spec = coState.lineDiscounts[key] = coState.lineDiscounts[key] || {}; spec.mode = mode.value; }
+      else if (value) { key = value.dataset.coDiscValue; spec = coState.lineDiscounts[key] = coState.lineDiscounts[key] || {}; spec.value = value.value; }
+      else if (pmode && coState.products[pmode.dataset.coPdiscMode]) coState.products[pmode.dataset.coPdiscMode].discMode = pmode.value;
+      else if (pvalue && coState.products[pvalue.dataset.coPdiscValue]) coState.products[pvalue.dataset.coPdiscValue].discValue = pvalue.value;
+      else return;
+      coUpdateTotals();
+    }
+    coEl("coLines").addEventListener("input", coDiscountEvent);
+    coEl("coLines").addEventListener("change", coDiscountEvent);
+    coEl("coProducts").addEventListener("input", coDiscountEvent);
+    coEl("coProducts").addEventListener("change", coDiscountEvent);
+    if (coEl("coTicketValue")) {
+      var ticketEvent = function () {
+        coState.ticketDiscount = {
+          mode: coEl("coTicketMode") ? coEl("coTicketMode").value : "percent",
+          value: coEl("coTicketValue").value,
+        };
+        coUpdateTotals();
+      };
+      coEl("coTicketValue").addEventListener("input", ticketEvent);
+      if (coEl("coTicketMode")) coEl("coTicketMode").addEventListener("change", ticketEvent);
+    }
     coEl("coExtraServices").addEventListener("change", function (event) {
       var field = event.target.closest("[data-co-include]");
       if (!field) return;
@@ -2415,7 +2492,15 @@
       var layout = document.querySelector(".book-layout");
       var tokenEl = layout.querySelector('input[name="csrfmiddlewaretoken"]');
       var products = Object.keys(coState.products).map(function (id) {
-        return { product_id: parseInt(id, 10), qty: coState.products[id].qty };
+        var p = coState.products[id];
+        var line = { product_id: parseInt(id, 10), qty: p.qty };
+        if (p.discValue) line.discount = { mode: p.discMode || "percent", value: String(p.discValue) };
+        return line;
+      });
+      var lineDiscounts = {};
+      Object.keys(coState.lineDiscounts).forEach(function (id) {
+        var spec = coState.lineDiscounts[id];
+        if (spec.value) lineDiscounts[id] = { mode: spec.mode || "percent", value: String(spec.value) };
       });
       coEl("coErr").classList.add("hidden");
       var restoreSettledPaint = paintSettledLocally();
@@ -2432,6 +2517,10 @@
           service_performers: coState.servicePerformers,
           additional_appointment_ids: Object.keys(coState.additionalAppointments),
           gift_card_code: gcInput ? gcInput.value.trim() : "",
+          line_discounts: lineDiscounts,
+          ticket_discount: coState.ticketDiscount && coState.ticketDiscount.value
+            ? { mode: coState.ticketDiscount.mode || "percent", value: String(coState.ticketDiscount.value) }
+            : null,
         }),
       })
         .then(function (r) { return r.json(); })

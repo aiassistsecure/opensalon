@@ -128,6 +128,18 @@
       <input type="text" id="coGiftCard" placeholder="Card code — if the guest is paying with one" autocomplete="off">
       <div class="co-giftcard-info hidden" id="coGiftCardInfo"></div>
     </div>
+    <div class="book-field co-discount">
+      <label for="coTicketValue">Ticket discount</label>
+      <span class="co-discount-entry">
+        <select id="coTicketMode" aria-label="Ticket discount mode">
+          <option value="percent">%</option>
+          <option value="amount">$</option>
+        </select>
+        <input type="number" id="coTicketValue" min="0" step="0.01" placeholder="0" autocomplete="off">
+      </span>
+    </div>
+    <div class="co-total co-subtotal"><span>Subtotal</span><b id="coSubtotal">$0</b></div>
+    <div class="co-total co-discount-total hidden" id="coDiscountRow"><span>Discount</span><b id="coDiscountTotal">−$0</b></div>
     <div class="co-total"><span>Total</span><b id="coTotal">$0</b></div>
     <pre class="co-receipt hidden" id="coReceipt"></pre>
     <div class="co-emailrow hidden" id="coEmailRow">
