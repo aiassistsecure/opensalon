@@ -5661,6 +5661,7 @@ def _insights_report(salon, start, end):
         key=lambda b: (-b.count, b.weekday),
     )
     from checkout.giftcards import outstanding_liability
+    from insights.ratings import ratings_summary
 
     return {
         "ledger": ledger,
@@ -5679,6 +5680,7 @@ def _insights_report(salon, start, end):
         "register": register,
         "future": future,
         "busiest": busiest,
+        "ratings": ratings_summary(salon),
     }
 
 
@@ -5773,6 +5775,22 @@ def insights_page(request):
                         "revenue_label": _money_label(b.revenue),
                     }
                     for b in report["busiest"]
+                ],
+                "ratings_average_label": (
+                    f"{report['ratings'].average} / 5"
+                    if report["ratings"].average is not None
+                    else None
+                ),
+                "ratings_count": report["ratings"].rated_count,
+                "recent_reviews": [
+                    {
+                        "rating": r.rating,
+                        "review_url": r.review_url,
+                        "channel_label": r.channel,
+                        "client": r.client,
+                        "responded_at": r.responded_at,
+                    }
+                    for r in report["ratings"].recent
                 ],
             }
         )
