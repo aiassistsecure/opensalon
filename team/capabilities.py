@@ -21,9 +21,41 @@ flips an existing row: once the salon has spoken, its word stands.
 """
 
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError
 
 from saloncore.models import Service, ServicePrice
 from team.models import StaffMember, StaffService
+
+
+def _write_staff_service(member, service, enabled):
+    """Write one matrix cell without ``update_or_create``.
+
+    ``update_or_create`` wraps its create in ``transaction.atomic``:
+    when the create raises ``IntegrityError`` (the app-layer
+    constraint guard finding the row already there), Django expects
+    a savepoint rollback to clear the error before its retry read.
+    NEDB refuses savepoints (DYOR §9.4), so on NEDB the connection
+    is instead marked broken and the retry read dies with
+    ``TransactionManagementError`` — the whole save fails (live
+    failure at Mint, 2026-12-01). Plain get/create/update in
+    autocommit has no atomic block to poison: a create that loses
+    to an existing row simply re-reads it and updates it.
+    """
+    try:
+        row = StaffService.objects.get(staff_member=member, service=service)
+    except StaffService.DoesNotExist:
+        try:
+            StaffService.objects.create(
+                staff_member=member, service=service, enabled=enabled
+            )
+            return
+        except IntegrityError:
+            row = StaffService.objects.get(
+                staff_member=member, service=service
+            )
+    if row.enabled != enabled:
+        row.enabled = enabled
+        row.save(update_fields=["enabled"])
 
 
 def performer_ids(salon, service):
@@ -101,11 +133,7 @@ def set_service_performers(service, member_ids):
     From the save on, rows rule this service."""
     wanted = set(member_ids)
     for member in StaffMember.objects.filter(salon=service.category.salon):
-        StaffService.objects.update_or_create(
-            staff_member=member,
-            service=service,
-            defaults={"enabled": member.pk in wanted},
-        )
+        _write_staff_service(member, service, member.pk in wanted)
 
 
 def _complete_service_rows(service):
@@ -121,11 +149,17 @@ def _complete_service_rows(service):
     salon = service.category.salon
     ids = performer_ids(salon, service)
     for member in StaffMember.objects.filter(salon=salon):
-        StaffService.objects.create(
-            staff_member=member,
-            service=service,
-            enabled=ids is None or member.pk in ids,
-        )
+        try:
+            StaffService.objects.create(
+                staff_member=member,
+                service=service,
+                enabled=ids is None or member.pk in ids,
+            )
+        except IntegrityError:
+            # The row appeared since the exists() check above
+            # (a partial grid, or a save racing this one): it
+            # already states a truth, so leave it standing.
+            continue
 
 
 def set_member_services(member, service_ids):
@@ -140,11 +174,7 @@ def set_member_services(member, service_ids):
     )
     for service in services:
         _complete_service_rows(service)
-        StaffService.objects.update_or_create(
-            staff_member=member,
-            service=service,
-            defaults={"enabled": service.pk in wanted},
-        )
+        _write_staff_service(member, service, service.pk in wanted)
 
 
 def validate_set_service_performers(service, member_ids):
