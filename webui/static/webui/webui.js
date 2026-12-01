@@ -669,6 +669,8 @@
          moment the server's word includes this play. */
       var onDrain = function () {
         document.removeEventListener("os:drain", onDrain);
+        if (status === "arrived" && filtersActive) { window.location.reload(); return; }
+        if (status === "arrived") pollPack();
         refreshRailData(apptId);
       };
       document.addEventListener("os:drain", onDrain);
@@ -686,6 +688,7 @@
         status: status,
       }),
     }).then(function () {
+      if (status === "arrived" && filtersActive) { window.location.reload(); return; }
       /* The grid syncs in place from the pack; only the rail
          re-reads its payloads. No rebuild, no flicker. */
       pollPack();
