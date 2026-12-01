@@ -357,9 +357,17 @@ class ServiceCategory(models.Model):
 class Service(StrictConstraints):
     """A bookable service offered by a salon.
 
-    Duration is split into three segments: hands-on service time,
-    processing time (guest waits while product processes), and
-    finishing time. Pricing is handled separately (not on this model).
+    Duration is split into segments. Three of them are the named
+    processing phases (PT-1), in order: ``apply_minutes`` (hands-on
+    application), ``processing_minutes`` (the process phase — the
+    guest waits while product processes and the stylist is free) and
+    ``finishing_minutes`` (final hands-on finishing).
+    ``service_minutes`` is hands-on time not attributed to a named
+    phase (consultation, cutting) and keeps its historical meaning.
+    The appointment's total length is the sum of all four segments
+    (see ``total_minutes``); ``apply_minutes`` defaults to 0 so
+    services recorded before the phases existed are unaffected.
+    Pricing is handled separately (not on this model).
     """
 
     name = models.CharField(max_length=200)
@@ -373,6 +381,7 @@ class Service(StrictConstraints):
     )
     description = models.TextField(blank=True)
     service_minutes = models.PositiveIntegerField()
+    apply_minutes = models.PositiveIntegerField(default=0)
     processing_minutes = models.PositiveIntegerField(default=0)
     finishing_minutes = models.PositiveIntegerField(default=0)
     active = models.BooleanField(default=True)
@@ -401,7 +410,21 @@ class Service(StrictConstraints):
 
     @property
     def total_minutes(self):
-        return self.service_minutes + self.processing_minutes + self.finishing_minutes
+        return (self.apply_minutes + self.service_minutes
+                + self.processing_minutes + self.finishing_minutes)
+
+    @property
+    def phases(self):
+        """The named processing phases, in order, as (name, minutes).
+
+        ``process`` is the phase that does not block the stylist
+        (PT-2 availability builds on this ordering).
+        """
+        return (
+            ("apply", self.apply_minutes),
+            ("process", self.processing_minutes),
+            ("finish", self.finishing_minutes),
+        )
 
 
 class StaffLevel(models.Model):
@@ -426,6 +449,12 @@ class ServicePrice(StrictConstraints):
 
     Plain salon-entered data: an amount and an optional "from" flag
     for starting-at pricing. No payment-provider concepts live here.
+
+    The three phase-duration overrides (PT-1) let one staff level
+    run a service on a different rhythm from the service default
+    (e.g. a senior applies faster): each is nullable, and ``None``
+    means "inherit the phase duration from the Service" — resolved
+    by the ``effective_*`` properties below.
     """
 
     service = models.ForeignKey(
@@ -436,7 +465,41 @@ class ServicePrice(StrictConstraints):
     )
     amount = models.DecimalField(max_digits=10, decimal_places=2)
     is_from = models.BooleanField(default=False)
+    apply_minutes = models.PositiveIntegerField(null=True, blank=True, default=None)
+    processing_minutes = models.PositiveIntegerField(null=True, blank=True, default=None)
+    finishing_minutes = models.PositiveIntegerField(null=True, blank=True, default=None)
     active = models.BooleanField(default=True)
+
+    @property
+    def effective_apply_minutes(self):
+        return (self.apply_minutes if self.apply_minutes is not None
+                else self.service.apply_minutes)
+
+    @property
+    def effective_processing_minutes(self):
+        return (self.processing_minutes if self.processing_minutes is not None
+                else self.service.processing_minutes)
+
+    @property
+    def effective_finishing_minutes(self):
+        return (self.finishing_minutes if self.finishing_minutes is not None
+                else self.service.finishing_minutes)
+
+    @property
+    def effective_phases(self):
+        """The service's phases with this level's overrides applied."""
+        return (
+            ("apply", self.effective_apply_minutes),
+            ("process", self.effective_processing_minutes),
+            ("finish", self.effective_finishing_minutes),
+        )
+
+    @property
+    def effective_total_minutes(self):
+        """``Service.total_minutes`` with this level's overrides applied."""
+        return (self.service.service_minutes + self.effective_apply_minutes
+                + self.effective_processing_minutes
+                + self.effective_finishing_minutes)
 
     class Meta:
         constraints = [

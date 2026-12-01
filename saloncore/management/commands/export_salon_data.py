@@ -417,6 +417,7 @@ class Command(BaseCommand):
                     "external_id": s.external_id, "name": s.name,
                     "description": s.description,
                     "service_minutes": s.service_minutes,
+                    "apply_minutes": s.apply_minutes,
                     "processing_minutes": s.processing_minutes,
                     "finishing_minutes": s.finishing_minutes,
                     "active": s.active, "payload": s.payload,
@@ -435,6 +436,9 @@ class Command(BaseCommand):
                     "id": p.id, "service_id": p.service_id,
                     "staff_level_id": p.staff_level_id,
                     "amount": str(p.amount), "is_from": p.is_from,
+                    "apply_minutes": p.apply_minutes,
+                    "processing_minutes": p.processing_minutes,
+                    "finishing_minutes": p.finishing_minutes,
                     "active": p.active,
                 }
                 for p in prices
