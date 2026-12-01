@@ -22,7 +22,7 @@ DEMO_MODE = os.environ.get("OPENSALON_DEMO") == "1"
 ALLOWED_HOSTS = os.environ.get("OPENSALON_ALLOWED_HOSTS", "*").split(",")
 
 INSTALLED_APPS = [
-    "opensalon.admin.OpenSalonAdminConfig",
+    "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
