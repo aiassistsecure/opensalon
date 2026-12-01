@@ -1015,7 +1015,8 @@ class ImportSalonDataDryRunTests(TestCase):
             "attendance_records", "price_changes", "refunds", "breaks", "cashups", "receipts", "reminder_sends", "campaigns", "campaign_sends", "staff_notifications", "packages",
             "client_packages", "package_redemptions",
             "membership_templates", "client_memberships",
-            "form_templates", "form_submissions", "patch_test_records"})
+            "form_templates", "form_submissions", "patch_test_records",
+            "standing_series"})
         for section, report in reports.items():
             self.assertEqual(report["source"], section)
             self.assertEqual(

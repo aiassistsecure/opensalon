@@ -420,7 +420,9 @@ from django.db.models.query import QuerySet as PlainQuerySet
 from django.utils.dateparse import parse_date, parse_datetime, parse_time
 from django.utils.timezone import is_naive
 
-from bookings.models import Appointment, AppointmentNote, Break
+from bookings.models import (
+    Appointment, AppointmentNote, Break, StandingSeries,
+)
 from checkout.models import (
     Cashup,
     ClientMembership,
@@ -474,6 +476,7 @@ SECTIONS = (
     "packages", "client_packages", "package_redemptions",
     "membership_templates", "client_memberships",
     "form_templates", "form_submissions", "patch_test_records",
+    "standing_series",
 )
 
 # Sections an older export file may legitimately lack entirely:
@@ -488,7 +491,7 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
                      "client_packages", "package_redemptions",
                      "membership_templates", "client_memberships",
                      "form_templates", "form_submissions",
-                     "patch_test_records")
+                     "patch_test_records", "standing_series")
 
 # Every key the exporter emits (hence the importer may consume) per
 # section. Any other key in a record is unknown (TF-11).
@@ -602,6 +605,12 @@ KNOWN_KEYS = {
     "patch_test_records": {"id", "client_id", "client_external_id",
                            "performed_on", "result", "expires_on",
                            "created_at"},
+    "standing_series": {"id", "client_id", "client_external_id",
+                        "staff_member_id", "staff_member_external_id",
+                        "service_id", "service_external_id", "cadence",
+                        "interval_weeks", "weekday", "start_time",
+                        "start_date", "end_date", "occurrence_count",
+                        "active", "created_at", "updated_at"},
 }
 
 TOP_LEVEL_KEYS = set(SECTIONS) | {"counts"}
@@ -690,6 +699,7 @@ BOOL_FIELDS = {
     "membership_templates": ("active",),
     "client_memberships": ("cancelled",),
     "form_templates": ("active",),
+    "standing_series": ("active",),
 }
 
 
@@ -793,6 +803,9 @@ _ID_FIELDS = {
     "form_submissions": ("id", "client_id", "client_external_id",
                          "template_id"),
     "patch_test_records": ("id", "client_id", "client_external_id"),
+    "standing_series": ("id", "client_id", "client_external_id",
+                        "staff_member_id", "staff_member_external_id",
+                        "service_id", "service_external_id"),
 }
 
 # (section, field) -> model whose external_id limit governs it.
@@ -855,6 +868,12 @@ _EXTERNAL_ID_LIMITS = {
         Client._meta.get_field("external_id").max_length,
     ("patch_test_records", "client_external_id"):
         Client._meta.get_field("external_id").max_length,
+    ("standing_series", "client_external_id"):
+        Client._meta.get_field("external_id").max_length,
+    ("standing_series", "staff_member_external_id"):
+        StaffMember._meta.get_field("external_id").max_length,
+    ("standing_series", "service_external_id"):
+        Service._meta.get_field("external_id").max_length,
 }
 
 
@@ -1140,6 +1159,9 @@ def _validate(data):
                              "submitted_at"),
         "patch_test_records": ("id", "client_id", "performed_on",
                                "result", "expires_on"),
+        "standing_series": ("id", "client_id", "staff_member_id",
+                            "cadence", "weekday", "start_time",
+                            "start_date"),
     }
     for section, fields in required.items():
         for row in data[section]:
@@ -1747,6 +1769,26 @@ def _validate(data):
             row.get("client_external_id"), "client")
         _checked_date(row["performed_on"], "patch_test_records")
         _checked_date(row["expires_on"], "patch_test_records")
+    for row in data["standing_series"]:
+        _check_appt_ref(
+            client_ids, client_ext_ids, row.get("client_id"),
+            row.get("client_external_id"), "client")
+        _check_appt_ref(
+            staff_ids, staff_ext_ids, row.get("staff_member_id"),
+            row.get("staff_member_external_id"), "staff_member")
+        if row.get("service_id") is not None or \
+                row.get("service_external_id"):
+            _check_appt_ref(
+                service_ids, service_ext_ids, row.get("service_id"),
+                row.get("service_external_id"), "service")
+        if row["cadence"] not in ("weekly", "fortnightly",
+                                  "every_n_weeks"):
+            raise CommandError(
+                f"Bad standing_series cadence: {row['cadence']!r}.")
+        _checked_time(row["start_time"], "standing_series")
+        _checked_date(row["start_date"], "standing_series")
+        if row.get("end_date") is not None:
+            _checked_date(row["end_date"], "standing_series")
 
 
 def _ref(mapping, old_id, what):
@@ -4581,6 +4623,59 @@ class Command(BaseCommand):
                 defaults)
         _flush_creates(
             PatchTestRecord, patch_part.pending, bulk_ok)
+
+        series_part = _Partition()
+        for series in StandingSeries.objects.filter(
+                client_id__in=[c.pk for c in clients.values()]):
+            series_part.seed(
+                (series.client_id, series.staff_member_id,
+                 series.service_id, series.weekday, series.start_time,
+                 series.start_date), series, {
+                    "cadence": series.cadence,
+                    "interval_weeks": series.interval_weeks,
+                    "end_date": series.end_date,
+                    "occurrence_count": series.occurrence_count,
+                    "active": series.active})
+        total = len(data["standing_series"])
+        for seen, row in enumerate(data["standing_series"], 1):
+            tick(seen, total, "standing_series")
+            client = _resolve_appt_ref(
+                clients, clients_by_ext, row,
+                "client_id", "client_external_id", "client")
+            staff_member = _resolve_appt_ref(
+                staff_members, staff_by_ext, row, "staff_member_id",
+                "staff_member_external_id", "staff_member")
+            service = None
+            if (row.get("service_id") is not None
+                    or row.get("service_external_id")):
+                service = _resolve_appt_ref(
+                    services, services_by_ext, row,
+                    "service_id", "service_external_id", "service")
+            defaults = {
+                "cadence": row["cadence"],
+                "interval_weeks": row.get("interval_weeks") or 1,
+                "end_date": (
+                    _checked_date(row["end_date"], "standing_series")
+                    if row.get("end_date") is not None else None),
+                "occurrence_count": row.get("occurrence_count"),
+                "active": row["active"],
+            }
+            series_part.apply(
+                (client.pk, staff_member.pk,
+                 service.pk if service else None, row["weekday"],
+                 _checked_time(row["start_time"], "standing_series"),
+                 _checked_date(row["start_date"], "standing_series")),
+                StandingSeries(
+                    client=client, staff_member=staff_member,
+                    service=service, weekday=row["weekday"],
+                    start_time=_checked_time(
+                        row["start_time"], "standing_series"),
+                    start_date=_checked_date(
+                        row["start_date"], "standing_series"),
+                    **defaults),
+                defaults)
+        _flush_creates(
+            StandingSeries, series_part.pending, bulk_ok)
 
         self.stdout.write("IMPORT_SUMMARY " + json.dumps(
             {section: len(data[section]) for section in SECTIONS},

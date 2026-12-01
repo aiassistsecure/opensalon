@@ -104,6 +104,15 @@ class Appointment(StrictConstraints):
     # redo, a specific stylist, a timeline), in the salon's own
     # words. Blank when nothing was promised / not a recovery visit.
     recovery_promise = models.TextField(blank=True, default="")
+    # Standing series (SA-1): a generated occurrence keys back to
+    # its series + occurrence date; the pair is unique (below) so
+    # re-running generation never duplicates an occurrence. NULL
+    # for ordinary appointments.
+    standing_series = models.ForeignKey(
+        "StandingSeries", on_delete=models.SET_NULL, null=True,
+        blank=True, related_name="appointments"
+    )
+    occurrence_date = models.DateField(null=True, blank=True)
     # Whole source record preserved verbatim (DYOR section 9),
     # so fields with no mapped column here — the source ``price``
     # included — are retained, never dropped on import.
@@ -118,7 +127,12 @@ class Appointment(StrictConstraints):
                 fields=["external_id"],
                 condition=models.Q(external_id__gt=""),
                 name="uniq_appointment_external_id",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["standing_series", "occurrence_date"],
+                condition=models.Q(standing_series__isnull=False),
+                name="uniq_series_occurrence_date",
+            ),
         ]
 
     def __str__(self):
@@ -297,3 +311,66 @@ class AppointmentNote(models.Model):
     def __str__(self):
         text = self.body[:47] + "..." if len(self.body) > 50 else self.body
         return f"Note for appointment {self.appointment_id}: {text}"
+
+
+class StandingSeries(StrictConstraints):
+    """A standing (recurring) appointment: same client, stylist and
+    service on a fixed weekday/time every week, fortnight, or every
+    N weeks. ``bookings.standing.generate_appointments`` forward-
+    generates the concrete Appointment rows; the series itself is
+    the salon-entered truth and is fully exportable (salon_data
+    ``standing_series`` section)."""
+
+    class Cadence(models.TextChoices):
+        WEEKLY = "weekly", "Weekly"
+        FORTNIGHTLY = "fortnightly", "Fortnightly"
+        EVERY_N_WEEKS = "every_n_weeks", "Every N weeks"
+
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="standing_series"
+    )
+    staff_member = models.ForeignKey(
+        StaffMember, on_delete=models.CASCADE,
+        related_name="standing_series"
+    )
+    service = models.ForeignKey(
+        Service, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="standing_series"
+    )
+    cadence = models.CharField(
+        max_length=20, choices=Cadence.choices, default=Cadence.WEEKLY
+    )
+    # Weeks between occurrences. Derived from cadence on save for
+    # weekly (1) / fortnightly (2); the salon's own N for
+    # every_n_weeks.
+    interval_weeks = models.PositiveIntegerField(default=1)
+    weekday = models.IntegerField(choices=[
+        (0, "Monday"), (1, "Tuesday"), (2, "Wednesday"),
+        (3, "Thursday"), (4, "Friday"), (5, "Saturday"),
+        (6, "Sunday"),
+    ])
+    start_time = models.TimeField()
+    start_date = models.DateField()
+    end_date = models.DateField(null=True, blank=True)
+    occurrence_count = models.PositiveIntegerField(null=True, blank=True)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["start_date", "start_time"]
+
+    def save(self, *args, **kwargs):
+        if self.cadence == self.Cadence.WEEKLY:
+            self.interval_weeks = 1
+        elif self.cadence == self.Cadence.FORTNIGHTLY:
+            self.interval_weeks = 2
+        elif not self.interval_weeks or self.interval_weeks < 1:
+            self.interval_weeks = 1
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return (
+            f"{self.client} — {self.get_cadence_display()} "
+            f"{self.get_weekday_display()} {self.start_time}"
+        )
