@@ -12,6 +12,7 @@
 </head>
 <body class="{% block body_class %}{% endblock %}">
 {% if demo_mode %}<div class="demo-banner" role="note">Demo mode — sample salon with invented data. Nothing here is real.</div>{% endif %}
+<a class="workspace-skip" href="#workspace-content">Skip to workspace</a>
 <div class="app">
   <aside class="side" id="side">
     <div class="brand">
@@ -19,32 +20,13 @@
       <div class="brand-name">OpenSalon</div>
       <button type="button" class="side-toggle" id="sideToggle" title="Collapse sidebar" aria-label="Toggle sidebar" aria-expanded="true">«</button>
     </div>
-    <nav class="snav" aria-label="Primary">
-      <a class="snav-item {% if nav_key == 'home' %}active{% endif %}" href="{% url 'webui:home' %}" title="Home"><span class="ic">⌂</span><span class="lbl">Home</span></a>
-      <a class="snav-item {% if nav_key == 'daybook' %}active{% endif %}" href="{% url 'webui:daybook' %}" title="Daybook"><span class="ic">▦</span><span class="lbl">Daybook</span></a>
-      <a class="snav-item {% if nav_key == 'roster' %}active{% endif %}" href="{% url 'webui:roster' %}" title="Roster"><span class="ic">▩</span><span class="lbl">Roster</span></a>
-      <a class="snav-item {% if nav_key == 'clients' %}active{% endif %}" href="{% url 'webui:clients' %}" title="Clients"><span class="ic">◎</span><span class="lbl">Clients</span></a>
-      <a class="snav-item {% if nav_key == 'team' %}active{% endif %}" href="{% url 'webui:team' %}" title="Team"><span class="ic">◉</span><span class="lbl">Team</span></a>
-      <a class="snav-item {% if nav_key == 'pricebook' %}active{% endif %}" href="{% url 'webui:pricebook' %}" title="Services"><span class="ic">✂</span><span class="lbl">Services</span></a>
-      <a class="snav-item {% if nav_key == 'pos' %}active{% endif %}" href="{% url 'webui:pos' %}" title="POS"><span class="ic">▤</span><span class="lbl">POS</span></a>
-      <a class="snav-item {% if nav_key == 'products' %}active{% endif %}" href="{% url 'webui:products' %}" title="Products"><span class="ic">▭</span><span class="lbl">Products</span></a>
-      <a class="snav-item {% if nav_key == 'automations' %}active{% endif %}" href="{% url 'webui:automations' %}" title="Automations"><span class="ic">⚡</span><span class="lbl">Automations</span></a>
-      <a class="snav-item {% if nav_key == 'fee_review' %}active{% endif %}" href="{% url 'webui:fee_review' %}" title="Fee Review"><span class="ic">§</span><span class="lbl">Fee Review</span></a>
-      <a class="snav-item {% if nav_key == 'insights' %}active{% endif %}" href="{% url 'webui:insights' %}" title="Insights"><span class="ic">▥</span><span class="lbl">Insights</span></a>
-      <a class="snav-item {% if nav_key == 'payroll' %}active{% endif %}" href="{% url 'webui:payroll' %}" title="Payroll"><span class="ic">$</span><span class="lbl">Payroll</span></a>
-      <a class="snav-item {% if nav_key == 'settings' %}active{% endif %}" href="{% url 'webui:settings' %}" title="Settings"><span class="ic">⚙</span><span class="lbl">Settings</span></a>
-    </nav>
-    <div class="ai-card">
-      <div class="ai-card-top"><span class="ai-spark">✦</span><span class="ai-title">AI Assistant</span><span class="ai-chev">›</span></div>
-      <div class="ai-sub">Ask from the command bar</div>
-    </div>
+    {% include "webui/_workspace_nav.html" %}
     <div class="switcher">
       <div class="mark" aria-hidden="true">{{ salon.name|default:"O"|first|upper }}</div>
       <div class="switcher-meta">
         <div class="switcher-name">{{ salon.name|default:"Your salon" }}</div>
         <div class="switcher-sub">Salon</div>
       </div>
-      <span class="switcher-chev">⌄</span>
     </div>
     <button type="button" class="clock-card" id="clockCard" data-tz="{{ salon_tz }}" aria-label="Time clock — tap to clock in or out">
       <span class="clock-ic" aria-hidden="true">◷</span>
@@ -74,25 +56,31 @@
 
   <div class="main">
     <header class="topbar">
+      <button class="workspace-menu-toggle" type="button" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="workspace-menu">☰</button>
       <form class="command" action="{% url 'webui:clients' %}" method="get" role="search">
         <span class="orb" aria-hidden="true"></span>
         <input type="search" name="q" value="{{ query|default:'' }}"
-               placeholder="Ask anything… Search clients, book appointments, check revenue, or run a report…"
+               placeholder="Search clients by name, phone, or email"
                aria-label="Search clients">
-        <kbd class="kbd">⌘K</kbd>
+        <kbd class="kbd" id="client-search-shortcut" hidden></kbd>
       </form>
       <div class="top-actions">
         <button type="button" class="btn-grad" id="newApptBtn">+ New Appointment</button>
-        <button type="button" class="icon-btn" aria-label="Notifications" title="Notifications arrive with the messaging lane"><span class="bell">🔔</span><span class="dot"></span></button>
-        <div class="avatar" aria-hidden="true">{{ salon.name|default:"O"|first|upper }}</div>
       </div>
     </header>
-    <main class="wrap">
+    <main class="wrap" id="workspace-content" tabindex="-1">
       {% block content %}{% endblock %}
     </main>
     <footer class="foot">Powered by OpenSalon — free, open-source salon software</footer>
   </div>
 </div>
+
+<dialog id="workspace-menu" aria-labelledby="workspace-menu-title">
+  <div class="book-card-head"><h2 id="workspace-menu-title">Navigation</h2>
+    <form method="dialog"><button class="btn-ghost" aria-label="Close navigation">Close</button></form>
+  </div>
+  {% include "webui/_workspace_nav.html" %}
+</dialog>
 
 <div class="book-modal hidden" id="checkoutModal" role="dialog" aria-modal="true" aria-label="Checkout">
   <div class="book-card">
@@ -188,13 +176,17 @@
       </div>
       <p class="book-service-hint" id="bkServiceHint">Add services in the order they’ll be performed.</p>
       <ol class="book-service-picks hidden" id="bkServicePicked" aria-label="Selected services in booking order"></ol>
-      <p class="book-service-total" id="bkServiceTotal" role="status" aria-live="polite"></p>
     </div>
     <div class="book-grid">
       <div class="book-field"><label for="bkMember">Stylist</label><select id="bkMember"></select></div>
       <div class="book-field"><label for="bkDate">Date</label><input type="date" id="bkDate"></div>
       <div class="book-field"><label for="bkTime">Start</label><input type="time" id="bkTime" step="300"></div>
     </div>
+    <section id="bkReview" class="booking-review" aria-label="Appointment preview" hidden>
+      <strong id="bkReviewWhen"></strong>
+      <div id="bkReviewWho"></div>
+      <div id="bkServiceTotal" class="book-service-total" role="status"></div>
+    </section>
     <p class="book-err hidden" id="bkErr" role="alert"></p>
     <div class="book-actions">
       <button type="button" class="btn-ghost" id="bookCancel">Cancel</button>
