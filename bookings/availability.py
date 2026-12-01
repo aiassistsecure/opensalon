@@ -27,6 +27,23 @@ stored span (their phases are unknowable). The same resolution
 applies to a candidate service, resolved per staff member
 against that member's level.
 
+Resources (RES-2): when a candidate service requires resources
+(RES-1 ``ServiceResourceRequirement`` rows, via
+``Service.required_resources()`` — active resources only), a
+placement is offered only while enough of each required resource
+is free. Resources are salon-wide, not per-stylist: every
+non-cancelled appointment that day whose service requires the
+same resource consumes ``quantity`` of it. A resource is held
+for an appointment's FULL stored span — a guest occupies the
+chair/room while colour processes, even though the stylist is
+free (PT-2) — so resource saturation is computed over full
+spans, distinct from the stylist blocking segments above. A
+placement is blocked when, at any moment of its full span,
+existing consumption plus the candidate's ``quantity`` would
+exceed the resource's ``capacity``. Services with no
+requirements are never resource-blocked, and with no candidate
+service there is nothing to resource-check.
+
 Timezone: roster times are wall-clock times in the salon's timezone
 (``Salon.timezone``); appointment datetimes are aware and compare
 directly against the aware roster windows built here.
@@ -36,7 +53,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bookings.models import Appointment, Break
-from saloncore.models import ServicePrice
+from saloncore.models import ServicePrice, ServiceResourceRequirement
 from team.capabilities import performer_ids
 from team.models import RosterPattern, ShiftOverride, StaffMember
 
@@ -214,6 +231,112 @@ def _subtract(free, busy):
     return result
 
 
+def _saturated_spans(consumption, threshold):
+    """Spans where summed consumption reaches ``threshold``.
+
+    ``consumption`` is a list of (start, end, quantity) full-span
+    usages of one resource. Sweep-line over the half-open spans.
+    """
+    events = []
+    for start, end, qty in consumption:
+        if end > start and qty:
+            events.append((start, qty))
+            events.append((end, -qty))
+    events.sort(key=lambda e: e[0])
+    spans = []
+    level = 0
+    span_start = None
+    i = 0
+    while i < len(events):
+        moment = events[i][0]
+        delta = 0
+        while i < len(events) and events[i][0] == moment:
+            delta += events[i][1]
+            i += 1
+        level += delta
+        if level >= threshold and span_start is None:
+            span_start = moment
+        elif level < threshold and span_start is not None:
+            spans.append((span_start, moment))
+            span_start = None
+    return spans
+
+
+def _resource_forbidden_starts(salon, day_start, day_end, service):
+    """Saturated spans per required resource for ``service``.
+
+    Returns ``{resource_id: [(start, end), ...]}`` of full-span
+    periods where existing consumption leaves less than the
+    candidate's required quantity free, or None when the service
+    requires no (active) resources.
+    """
+    requirements = list(service.required_resources())
+    if not requirements:
+        return None
+    resource_ids = [r.resource_id for r in requirements]
+    # How much of each required resource every other service uses.
+    usage = {}
+    for row in ServiceResourceRequirement.objects.filter(
+        resource_id__in=resource_ids,
+    ):
+        usage[(row.service_id, row.resource_id)] = row.quantity
+    consuming_service_ids = {sid for sid, _rid in usage}
+    consumption = {rid: [] for rid in resource_ids}
+    day_appts = Appointment.objects.filter(
+        staff_member__salon=salon,
+        service_id__in=consuming_service_ids,
+        start__lt=day_end, end__gt=day_start,
+    ).exclude(status=Appointment.Status.CANCELLED)
+    for appt in day_appts:
+        for rid in resource_ids:
+            qty = usage.get((appt.service_id, rid))
+            if qty:
+                consumption[rid].append((appt.start, appt.end, qty))
+    saturated = {}
+    for req in requirements:
+        rid = req.resource_id
+        threshold = req.resource.capacity - req.quantity + 1
+        if threshold <= 0:
+            # The candidate alone meets/exceeds capacity: the whole
+            # day is saturated for this resource.
+            saturated[rid] = [(day_start, day_end)]
+        else:
+            saturated[rid] = _saturated_spans(consumption[rid], threshold)
+    return saturated
+
+
+def _apply_resource_filter(intervals, saturated, durations):
+    """Drop placements whose full span hits a saturated span."""
+    total = sum(durations)
+    if total <= 0:
+        return intervals
+    total_td = timedelta(minutes=total)
+    forbidden = []
+    for spans in saturated.values():
+        for s_start, s_end in spans:
+            forbidden.append((s_start - total_td, s_end))
+    kept_intervals = []
+    for interval in intervals:
+        lo, hi = interval.start, interval.end - total_td
+        if hi < lo:
+            continue
+        ranges = [(lo, hi)]
+        for f_lo, f_hi in forbidden:
+            kept = []
+            for r_lo, r_hi in ranges:
+                if r_lo <= f_lo:
+                    kept.append((r_lo, min(r_hi, f_lo)))
+                if r_hi >= f_hi:
+                    kept.append((max(r_lo, f_hi), r_hi))
+            ranges = [(a, b) for a, b in kept if a <= b]
+            if not ranges:
+                break
+        kept_intervals.extend(
+            FreeInterval(start=a, end=b + total_td) for a, b in ranges
+        )
+    return tuple(sorted(kept_intervals, key=lambda i: i.start))
+
+
 def available_slots(salon, day, service=None, *, online_only=False):
     """Free intervals per staff member for ``salon`` on ``day``.
 
@@ -325,6 +448,13 @@ def available_slots(salon, day, service=None, *, online_only=False):
     ):
         busy.setdefault(br.staff_member_id, []).append((br.start, br.end))
 
+    # RES-2: salon-wide resource saturation for the candidate
+    # service (None when it requires no active resources).
+    saturated = None
+    if service is not None:
+        saturated = _resource_forbidden_starts(
+            salon, day_start, day_end, service)
+
     results = []
     for member in staff:
         if member.pk not in windows:
@@ -336,10 +466,13 @@ def available_slots(salon, day, service=None, *, online_only=False):
             intervals = tuple(FreeInterval(start=s, end=e) for s, e in free)
         else:
             price = _price_for(service.pk, member.staff_level_id)
+            durations = _phase_durations(service, price)
             intervals = tuple(_placement_intervals(
-                member_windows, member_busy,
-                _phase_durations(service, price),
+                member_windows, member_busy, durations,
             ))
+            if saturated is not None:
+                intervals = _apply_resource_filter(
+                    intervals, saturated, durations)
         results.append(StaffAvailability(
             staff_member=member,
             online_bookable=member.online_bookable,
