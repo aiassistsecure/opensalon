@@ -1,10 +1,11 @@
 <article class="appt-block cat-{{ block.cat_key }} status-{{ block.status }} st-{{ block.status }}{% if block.sale_state == "open" %} st-checkout{% elif block.sale_state == "finalized" %} st-finalized{% endif %}{% if block.is_new %} is-new{% endif %}{% if block.mini %} mini{% endif %}{% if block.micro %} micro{% endif %}{% if block.has_processing %} has-processing{% endif %}"
   style="top:{{ block.top }}%;height:{{ block.height }}%;left:calc({{ block.left }}% + 5px);width:calc({{ block.width }}% - 10px);--i:{{ block.index }}"
-  tabindex="0" role="button" data-appt="{{ block.appointment_id }}" data-start-min="{{ block.start_minutes }}"
+  tabindex="0" role="button" data-appt="{{ block.appointment_id }}" data-start-min="{{ block.start_minutes }}" data-resize-start="{{ block.resize_start_minutes }}" data-resize-end="{{ block.resize_end_minutes }}" data-resize-minimum="{{ block.resize_min_minutes }}"
   title="{{ block.client_name }} · {{ block.service_name }} · {{ block.time_label }}{% if block.process_label %} · {{ block.process_label }}{% endif %}"
   aria-label="{{ block.client_name }}, {{ block.service_name }}, {{ block.time_label }}{% if block.process_label %}, {{ block.process_label }}{% endif %}">
-  {% for seg in block.segments %}{% if seg.is_process %}<div class="b-process" style="top:{{ seg.top }}%;height:{{ seg.height }}%" aria-hidden="true"><span class="b-process-tag">Processing</span></div>{% endif %}{% endfor %}
+  {% for seg in block.segments %}{% if seg.is_process %}<div class="b-process" style="top:{{ seg.top }}%;height:{{ seg.height }}%" data-offset-min="{{ seg.offset_minutes }}" data-duration-min="{{ seg.scheduled_minutes }}" aria-hidden="true"><span class="b-process-tag">Processing</span></div>{% endif %}{% endfor %}
   <div class="b-top"><span class="b-time">{{ block.time_label }}</span>{% if block.is_new %}<span class="b-new">New</span>{% endif %}<span class="b-ico" aria-hidden="true"></span></div>
   <div class="b-main"><div class="b-client">{{ block.client_name }}</div><span class="b-svc-inline">{{ block.service_name }}</span>{% if block.patch_test_flag %}<span class="b-patch-test" data-patch-test-flag>Patch test needed</span>{% endif %}{% if block.price_label %}<div class="b-price">{{ block.price_label }}</div>{% endif %}</div>
   <div class="b-services"><div class="b-service">{{ block.service_name }}</div></div>
+  <span class="b-resize" role="slider" tabindex="0" aria-label="Appointment end time" aria-orientation="vertical" hidden></span>
 </article>

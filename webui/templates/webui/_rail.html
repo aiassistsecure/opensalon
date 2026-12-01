@@ -35,7 +35,7 @@
         <span class="stack-dot" aria-hidden="true"></span>
         <span class="stack-name">{{ item.service }}</span>
         <span class="stack-dur">{{ item.duration_label }}</span>
-        <span class="stack-price"><button type="button" class="price-edit{% if item.price_overridden %} overridden{% endif %}" data-price-edit data-appt="{{ item.id }}" data-price="{{ item.price }}" title="Edit price{% if item.price_overridden %} — edited from the book price{% endif %}">{{ item.price_label|default:"—" }}{% if item.price_overridden %} <span class="price-dot" aria-hidden="true">•</span>{% endif %}</button></span>
+        <span class="stack-price">{% if item.primary %}<button type="button" class="price-edit{% if item.price_overridden %} overridden{% endif %}" data-price-edit data-appt="{{ item.id }}" data-price="{{ item.price }}" title="Edit price{% if item.price_overridden %} — edited from the book price{% endif %}">{{ item.price_label|default:"—" }}{% if item.price_overridden %} <span class="price-dot" aria-hidden="true">•</span>{% endif %}</button>{% else %}{{ item.price_label|default:"—" }}{% endif %}</span>
       </div>
       {% endfor %}
       <div class="drow"><span class="drow-k">Stylist</span><span class="drow-v"><span class="avatar-sm" aria-hidden="true">{{ rail.stylist_initials }}</span>{{ rail.stylist_name }}{% if rail.stylist_level %} · {{ rail.stylist_level }}{% endif %}</span></div>

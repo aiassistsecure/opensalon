@@ -140,20 +140,34 @@ def blocking_segments(start, apply_m, hands_m, process_m, finish_m):
     return segments
 
 
-def appointment_blocking_segments(appt, price=None):
-    """Blocking spans of an existing ``Appointment``.
+def appointment_phases(appt, price=None):
+    """Yield (service id, phase, start, end, nominal minutes) inside the stored visit.
 
-    ``price`` is the ``ServicePrice`` for (appt.service, the staff
-    member's level) or None — see the module docstring for the
-    resolution rule. A service-less appointment, or one whose
-    effective processing is 0, blocks its full stored span.
+    Processing releases the stylist but still holds the service's resources.
+    A desk resize trims the tail or adds occupied time to the final service.
     """
-    if appt.service is None:
-        return [(appt.start, appt.end)]
-    durations = _phase_durations(appt.service, price)
-    if durations[2] == 0:
-        return [(appt.start, appt.end)]
-    return blocking_segments(appt.start, *durations)
+    extras = appt.additional_services or []
+    primary = extras[0].get("primary_phases") if extras else None
+    if primary is None:
+        primary = _phase_durations(appt.service, price) if appt.service_id else ()
+    lines = [(appt.service_id, primary)]
+    lines.extend((row["service_id"], row["phases"]) for row in extras)
+    cursor = appt.start
+    for service_id, durations in lines:
+        for phase, minutes in zip(("apply", "hands-on", "process", "finish"), durations):
+            if cursor >= appt.end:
+                return
+            if minutes:
+                stop = min(appt.end, cursor + timedelta(minutes=minutes))
+                yield service_id, phase, cursor, stop, minutes
+                cursor = stop
+    if cursor < appt.end:
+        yield lines[-1][0], "hands-on", cursor, appt.end, (appt.end - cursor) // timedelta(minutes=1)
+
+
+def appointment_blocking_segments(appt, price=None):
+    return [(start, end) for _, phase, start, end, _ in appointment_phases(appt, price)
+            if phase != "process"]
 
 
 def _placement_intervals(windows, busy, durations):
@@ -280,18 +294,30 @@ def _resource_forbidden_starts(salon, day_start, day_end, service):
         resource_id__in=resource_ids,
     ):
         usage[(row.service_id, row.resource_id)] = row.quantity
-    consuming_service_ids = {sid for sid, _rid in usage}
     consumption = {rid: [] for rid in resource_ids}
-    day_appts = Appointment.objects.filter(
-        staff_member__salon=salon,
-        service_id__in=consuming_service_ids,
-        start__lt=day_end, end__gt=day_start,
-    ).exclude(status=Appointment.Status.CANCELLED)
+    members = StaffMember.objects.filter(salon=salon).values_list("pk", flat=True)
+    day_appts = list(Appointment.objects.filter(
+        staff_member_id__in=list(members), start__lt=day_end, end__gt=day_start,
+    ).exclude(status=Appointment.Status.CANCELLED))
+    stacked = [appt for appt in day_appts if appt.additional_services]
+    prices = {}
+    if stacked:
+        from django.db.models import prefetch_related_objects
+        prefetch_related_objects(stacked, "service", "staff_member")
+        prices = {(p.service_id, p.staff_level_id): p for p in ServicePrice.objects.filter(
+            service_id__in={a.service_id for a in stacked},
+            staff_level_id__in={a.staff_member.staff_level_id for a in stacked},
+        ).select_related("service")}
     for appt in day_appts:
-        for rid in resource_ids:
-            qty = usage.get((appt.service_id, rid))
-            if qty:
-                consumption[rid].append((appt.start, appt.end, qty))
+        spans = [(appt.service_id, appt.start, appt.end)]
+        if appt.additional_services:
+            price = prices.get((appt.service_id, appt.staff_member.staff_level_id))
+            spans = [(sid, start, end) for sid, _, start, end, _ in appointment_phases(appt, price)]
+        for sid, start, end in spans:
+            for rid in resource_ids:
+                qty = usage.get((sid, rid))
+                if qty:
+                    consumption[rid].append((start, end, qty))
     saturated = {}
     for req in requirements:
         rid = req.resource_id

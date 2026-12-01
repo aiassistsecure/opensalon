@@ -464,6 +464,14 @@ function applyLocal(op) {
       staff_member_id: op.after.staff_id,
       start_minutes: op.after.start_min,
     });
+  } else if (op.kind === "resize") {
+    if (raw) {
+      const doc = JSON.parse(raw);
+      doc.end_min = op.end_minutes;
+      putDoc(op.id, doc);
+      emit("os:record", doc);
+    }
+    enqueuePlay(op);
   } else if (op.kind === "status") {
     if (raw) {
       const doc = JSON.parse(raw);
@@ -577,6 +585,7 @@ function createLocal(detail) {
     date: p.date, time: p.time,
   };
   if (p.client_id != null) op.client_id = p.client_id;
+  if (Array.isArray(p.service_ids)) op.service_ids = p.service_ids.slice();
   if (p.new_client) op.new_client = p.new_client;
   birthKeys[ref] = enqueue(op);
   journal(op);
@@ -621,6 +630,7 @@ async function drain(keepalive) {
       op.ref = rec.ref;
       op.staff_member_id = rec.staff_member_id;
       op.service_id = rec.service_id;
+      if (Array.isArray(rec.service_ids)) op.service_ids = rec.service_ids;
       op.date = rec.date;
       op.time = rec.time;
       if (rec.client_id != null) op.client_id = rec.client_id;
@@ -651,6 +661,12 @@ async function drain(keepalive) {
     if (rec.kind === "move") {
       op.staff_member_id = rec.staff_member_id;
       op.start_minutes = rec.start_minutes;
+    }
+    if (rec.kind === "resize") {
+      op.date = rec.date;
+      op.expected_start_minutes = rec.expected_start_minutes;
+      op.expected_end_minutes = rec.expected_end_minutes;
+      op.end_minutes = rec.end_minutes;
     }
     if (rec.kind === "status") op.status = rec.status;
     if (rec.kind === "price") op.price = rec.price;

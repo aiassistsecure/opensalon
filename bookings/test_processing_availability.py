@@ -77,6 +77,19 @@ class ProcessingAvailabilityTests(TestCase):
              (at(MONDAY, 12), at(MONDAY, 17))],
         )
 
+    def test_extra_processing_window_and_resized_finish(self):
+        visit = Appointment.objects.get(client=self.client)
+        visit.additional_services = [{
+            "service_id": self.gloss.pk, "service_name": self.gloss.name,
+            "minutes": 60, "phases": [15, 0, 30, 15],
+        }]
+        visit.end = at(MONDAY, 13, 15)
+        visit.save()
+        intervals = self._intervals(available_slots(self.salon, MONDAY))
+        self.assertIn((at(MONDAY, 12, 15), at(MONDAY, 12, 45)), intervals)
+        self.assertIn((at(MONDAY, 13, 15), at(MONDAY, 17)), intervals)
+        self.assertNotIn((at(MONDAY, 13), at(MONDAY, 17)), intervals)
+
     def test_overlap_inside_process_is_accepted(self):
         # 10:30 start: apply 10:30-10:45 and finish 11:15-11:30
         # both land inside the colour's process window.

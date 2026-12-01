@@ -179,17 +179,20 @@ def _sale_states(salon, day_start, day_end, client_ids):
     sale_by_id = {row["id"]: row for row in sales}
     items = SaleItem.objects.filter(
         sale_id__in=sale_by_id, kind=SaleItem.Kind.SERVICE
-    ).order_by().values("sale_id", "service_id", "description")
+    ).order_by().values("sale_id", "appointment_id", "service_id", "description")
     for item in items:
         sale = sale_by_id[item["sale_id"]]
         state = (
             "finalized" if sale["status"] == Sale.Status.COMPLETED else "open"
         )
         keys = []
-        if item["service_id"] is not None:
-            keys.append((sale["client_id"], item["service_id"]))
-        if item["description"]:
-            keys.append((sale["client_id"], "name:" + item["description"]))
+        if item["appointment_id"] is not None:
+            keys.append(("appointment", item["appointment_id"]))
+        else:
+            if item["service_id"] is not None:
+                keys.append((sale["client_id"], item["service_id"]))
+            if item["description"]:
+                keys.append((sale["client_id"], "name:" + item["description"]))
         for key in keys:
             if _SALE_STATE_RANK[state] > _SALE_STATE_RANK.get(
                 states.get(key), 0
@@ -198,10 +201,18 @@ def _sale_states(salon, day_start, day_end, client_ids):
     return states
 
 
+def appointment_service_label(appointment):
+    primary = appointment.service.name if appointment.service else appointment.service_name
+    names = [primary] + [
+        line["service_name"] for line in appointment.additional_services or []
+    ]
+    return " + ".join(filter(None, names))
+
+
 def _state_for(states, appt):
     """One appointment's till state from a :func:`_sale_states` map."""
     found = ""
-    keys = []
+    keys = [("appointment", appt.pk)]
     if appt.service_id is not None:
         keys.append((appt.client_id, appt.service_id))
     name = appt.service.name if appt.service else appt.service_name
@@ -302,9 +313,7 @@ def blocks_for_day(salon, day, appointments=None, *, members=None, include_sale_
             appointment_id=appt.pk,
             staff_member_id=appt.staff_member_id,
             client_display_name=str(appt.client),
-            service_name=(
-                appt.service.name if appt.service else appt.service_name
-            ),
+            service_name=appointment_service_label(appt),
             service_category_name=(
                 appt.service.category.name if appt.service else ""
             ),
