@@ -1908,6 +1908,83 @@ body.side-collapsed .account-card { display: none; }
 .db-date-step a:last-child { right: 0; }
 .db-date-step a:hover, .db-date-step a:focus-visible { background: var(--ln2); }
 
+/* Checkout fills the screen as a 2x2 panel grid (Mark,
+   2026-12-01: compact, whole screen). Scoped to the checkout
+   modal only — the booking and clock modals keep the centered
+   card. Panels scroll internally on short screens; under
+   900px the grid stacks into one column and the card scrolls. */
+#checkoutModal .co-card {
+  width: min(1500px, 100%);
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 18px;
+}
+#checkoutModal .book-card-head { margin-bottom: 10px; }
+.co-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+.co-panel {
+  border: 1px solid #e6ddc6;
+  border-radius: 14px;
+  background: #fffef9;
+  padding: 12px 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.co-panel .book-field { margin-bottom: 10px; }
+.co-panel-pay .book-actions { margin-top: 10px; }
+@media (max-width: 900px) {
+  .co-grid { grid-template-columns: 1fr; grid-template-rows: none; }
+  .co-panel { overflow-y: visible; }
+  #checkoutModal .co-card { overflow-y: auto; }
+}
+
+/* The till face (Mark, 2026-12-01: "make it look like a real
+   till"). The ticket panel reads like the paper receipt; the
+   pay panel is the machine — chunky tender keys, tip shortcut
+   keys, and the total as a register display. Checkout-scoped. */
+.co-panel-title {
+  font-size: 11px; font-weight: 800; letter-spacing: .14em;
+  text-transform: uppercase; color: #8a8064; margin: 0 0 8px;
+}
+.co-panel-ticket { background: #fffef9; }
+.co-panel-ticket .co-line {
+  border-bottom: 1px dotted #d8cfb2;
+  padding: 6px 0;
+  font-variant-numeric: tabular-nums;
+}
+.co-panel-ticket .co-client { font-size: 16px; }
+#checkoutModal .co-tender { display: flex; gap: 8px; }
+#checkoutModal .co-tender .seg-item {
+  flex: 1; min-height: 54px; padding: 10px 6px;
+  font-size: 15px; font-weight: 700; border-radius: 12px;
+}
+.co-tip-keys { display: flex; gap: 8px; margin-top: 8px; }
+.co-tip-keys button {
+  flex: 1; min-height: 44px; border-radius: 10px;
+  border: 1px solid #d8cfb2; background: #f7f2df;
+  font-size: 15px; font-weight: 700; color: #4c4630; cursor: pointer;
+}
+.co-tip-keys button:active { background: #e9dfc0; }
+.co-total-display {
+  background: #22301f; color: #f4eedd; border-radius: 12px;
+  padding: 12px 16px; margin-top: 10px;
+  display: flex; align-items: center; justify-content: space-between;
+}
+.co-total-display span {
+  font-size: 12px; font-weight: 800; letter-spacing: .14em; text-transform: uppercase;
+}
+.co-total-display b {
+  font-size: 34px; font-variant-numeric: tabular-nums; line-height: 1;
+}
+.co-panel-pay .book-actions .btn-grad { min-height: 56px; font-size: 17px; }
+
 #bookModal { overflow-y: auto; }
 #bookModal .book-card { margin-bottom: 16px; }
 #bookModal .book-grid { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.1fr) minmax(0, 1fr); }

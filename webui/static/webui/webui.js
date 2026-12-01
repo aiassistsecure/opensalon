@@ -2740,6 +2740,16 @@
       coEl("coTicketValue").addEventListener("input", ticketEvent);
       if (coEl("coTicketMode")) coEl("coTicketMode").addEventListener("change", ticketEvent);
     }
+    document.querySelectorAll("[data-tip-pct]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var pct = parseFloat(btn.getAttribute("data-tip-pct")) || 0;
+        var t = coTotals();
+        var tip = Math.round(Math.max(0, t.gross - t.discount) * pct) / 100;
+        coState.tip = tip ? String(tip) : "";
+        if (coEl("coTip")) coEl("coTip").value = coState.tip;
+        coUpdateTotals();
+      });
+    });
     if (coEl("coTip")) {
       coEl("coTip").addEventListener("input", function () {
         coState.tip = coEl("coTip").value;
