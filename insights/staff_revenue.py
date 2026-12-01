@@ -134,7 +134,7 @@ def _attribute_staff(sale, items, *, tz, candidates_by_key):
     return None
 
 
-def revenue_by_staff(salon, start, end):
+def revenue_by_staff(salon, start, end, *, unresolved_lines=None):
     """Return per-staff revenue for ``salon`` in a date window.
 
     ``start`` / ``end`` are inclusive bounds (``date`` objects, or
@@ -211,6 +211,8 @@ def revenue_by_staff(salon, start, end):
             bucket = buckets.setdefault(key, [staff, ZERO, ZERO, ZERO, 0])
             if item.kind == SaleItem.Kind.SERVICE:
                 bucket[1] += item.line_total
+                if staff is None and item.line_total and unresolved_lines is not None:
+                    unresolved_lines.append(item)
             elif item.kind == SaleItem.Kind.PRODUCT:
                 bucket[2] += item.line_total
             elif item.kind == SaleItem.Kind.SERIES:

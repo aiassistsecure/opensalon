@@ -6303,7 +6303,8 @@ def _payroll_context(request):
             {
                 "name": row.staff_name,
                 "days": row.days_worked,
-                "goal_label": _money_label(row.period_goal),
+                "daily_goal_label": _money_label(row.daily_service_goal),
+                "goal_label": _money_label(row.period_goal) if row.days_worked else "Pending time",
                 "revenue_label": _money_label(row.service_revenue),
                 "met_label": (
                     "Met" if row.goal_met else
@@ -6338,6 +6339,8 @@ def _payroll_context(request):
         "has_unattributed": report.unattributed_service_revenue > 0,
         "unattributed_tips_label": _money_label(report.unattributed_tips),
         "has_unattributed_tips": report.unattributed_tips > 0,
+        "payroll_timezone": tz,
+        "credit_staff": StaffMember.objects.filter(salon=salon).order_by("display_name") if report.unresolved_lines else (),
     }
     return salon, ctx
 
@@ -6362,13 +6365,42 @@ def payroll_page(request):
     return render(request, "webui/payroll.html", ctx)
 
 
+@require_POST
+def payroll_assign_credit(request):
+    from django.http import HttpResponse
+    from bookings.payroll_report import payroll_report
+    from checkout.models import SaleItem
+
+    if not request.user.has_perm("checkout.change_saleitem"):
+        return HttpResponse("Payroll attribution requires permission to change sale items.", status=403)
+    salon = _first_salon()
+    if salon is None:
+        return redirect("webui:payroll")
+    start, end, _ = _payroll_range(request, timezone.now().astimezone(_tz(salon)).date())
+    try:
+        line_id = int(request.POST["line"])
+        member_id = int(request.POST["stylist"])
+    except (TypeError, ValueError, KeyError):
+        return HttpResponse("Choose a service line and a stylist.", status=400)
+    if not StaffMember.objects.filter(pk=member_id, salon=salon).exists():
+        return HttpResponse("Choose a stylist from this salon.", status=400)
+    report = payroll_report(salon, start, end)
+    line = next((line for line in report.unresolved_lines if line.pk == line_id), None)
+    if line is None or not SaleItem.objects.filter(
+        pk=line_id, performed_by_id=line.performed_by_id, sale_id=line.sale_id,
+    ).update(performed_by_id=member_id):
+        return HttpResponse("That line is no longer awaiting attribution. Reload Payroll.", status=409)
+    return redirect(f"{reverse('webui:payroll')}?preset=custom&start={start}&end={end}")
+
+
 def payroll_export_csv(request):
     """The payroll run as CSV — the engine's own export
     (bookings.payroll_report_export), so the file can never
     disagree with the page."""
     from django.http import HttpResponse
 
-    from bookings.payroll_report_export import export_payroll_report_csv
+    from bookings.payroll_report import payroll_report
+    from bookings.payroll_report_export import csv_from_report
 
     salon = _first_salon()
     if salon is None:
@@ -6376,8 +6408,11 @@ def payroll_export_csv(request):
     tz = _tz(salon)
     today = timezone.now().astimezone(tz).date()
     start, end, _preset = _payroll_range(request, today)
+    report = payroll_report(salon, start, end)
+    if report.unresolved_lines:
+        return HttpResponse("Assign unmatched service lines before exporting payroll.", status=409)
     response = HttpResponse(
-        export_payroll_report_csv(salon, start, end),
+        csv_from_report(report),
         content_type="text/csv",
     )
     response["Content-Disposition"] = (
@@ -6402,6 +6437,13 @@ def payroll_export_pdf(request):
     salon = _first_salon()
     if salon is None:
         return redirect("webui:payroll")
+    tz = _tz(salon)
+    today = timezone.now().astimezone(tz).date()
+    start, end, _preset = _payroll_range(request, today)
+    report = payroll_report(salon, start, end)
+
+    if report.unresolved_lines:
+        return HttpResponse("Assign unmatched service lines before exporting payroll.", status=409)
     try:
         from reportlab.lib import colors
         from reportlab.lib.pagesizes import letter
@@ -6421,17 +6463,12 @@ def payroll_export_pdf(request):
             status=503,
             content_type="text/plain",
         )
-    tz = _tz(salon)
-    today = timezone.now().astimezone(tz).date()
-    start, end, _preset = _payroll_range(request, today)
-    report = payroll_report(salon, start, end)
-
     styles = getSampleStyleSheet()
     small = styles["BodyText"]
     small.fontSize = 8.5
     small.leading = 10.5
     header = [
-        "Stylist", "Days", "Period goal", "Services", "Goal",
+        "Stylist", "Days", "Goals", "Services", "Met?",
         "Basis", "Rate", "Pay", "Tips", "Total due", "Flags",
     ]
     data = [header]
@@ -6446,7 +6483,8 @@ def payroll_export_pdf(request):
             [
                 Paragraph(row.staff_name, small),
                 str(row.days_worked),
-                _money_label(row.period_goal),
+                Paragraph(f"{_money_label(row.daily_service_goal)}/day<br/>"
+                          + (f"{_money_label(row.period_goal)} period" if row.days_worked else "Pending time"), small),
                 _money_label(row.service_revenue),
                 "Met" if row.goal_met else
                 "Missed" if row.goal_met is False else "—",

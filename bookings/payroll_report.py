@@ -180,6 +180,8 @@ class PayrollReport:
     unattributed_tips: Decimal = _ZERO
     by_staff: tuple = field(default_factory=tuple)
 
+    unresolved_lines: tuple = field(default_factory=tuple)
+
     staff_count = property(lambda self: len(self.by_staff))
     total_pay = property(
         lambda self: sum((row.pay_amount for row in self.by_staff), _ZERO))
@@ -260,7 +262,8 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
         open_by_pk[entry.staff_member_id] = entry.open_sessions
 
     revenue_by_pk, unattributed = {}, _ZERO
-    for row in revenue_by_staff(salon, first, last):
+    unresolved_lines = []
+    for row in revenue_by_staff(salon, first, last, unresolved_lines=unresolved_lines):
         if row.staff is None:
             if scope_pk is None:
                 unattributed = row.service_revenue
@@ -354,4 +357,4 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
         salon=salon, start_date=first, end_date=last,
         unattributed_service_revenue=_money(unattributed),
         unattributed_tips=_money(unattributed_tips),
-        by_staff=tuple(rows), **rates)
+        unresolved_lines=tuple(unresolved_lines), by_staff=tuple(rows), **rates)

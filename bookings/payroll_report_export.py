@@ -36,6 +36,13 @@ PAYROLL_REPORT_EXPORT_FIELDNAMES = [
 def payroll_report_rows(salon, start_date, end_date=None, *, staff_member=None):
     """Return per-staff payroll report rows as plain dicts."""
     report = payroll_report(salon, start_date, end_date, staff_member=staff_member)
+    return _report_rows(report)
+
+
+def _report_rows(report):
+    if report.unresolved_lines:
+        raise ValueError("Assign unmatched service lines before exporting payroll.")
+    salon = report.salon
     scope = {
         "salon_id": salon.pk if salon is not None else None,
         "start_date": report.start_date.isoformat() if report.start_date else None,
@@ -55,7 +62,12 @@ def payroll_report_rows(salon, start_date, end_date=None, *, staff_member=None):
 
 def export_payroll_report_csv(salon, start_date, end_date=None, *, staff_member=None):
     """Return the per-staff payroll report for ``salon`` as a CSV string."""
-    rows = payroll_report_rows(salon, start_date, end_date, staff_member=staff_member)
+    report = payroll_report(salon, start_date, end_date, staff_member=staff_member)
+    return csv_from_report(report)
+
+
+def csv_from_report(report):
+    rows = _report_rows(report)
     buffer = io.StringIO()
     writer = csv.DictWriter(
         buffer, fieldnames=PAYROLL_REPORT_EXPORT_FIELDNAMES, lineterminator="\n")
