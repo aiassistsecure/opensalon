@@ -56,6 +56,7 @@ fi
 
 export NEDB_DATA_DIR="$(cygpath -w "$root")"
 export POSTGRES_DB=opensalon_mint OPENSALON_NEDB_EMBEDDED=1 NITRO_NEDB_HYDRATION=true
+export OPENSALON_DEFER_TILL=1
 export DJANGO_SETTINGS_MODULE=opensalon.settings
 unset OPENSALON_USE_SQLITE NEDB_SHARED_OPEN
 echo "Engine ready (+${SECONDS}s). Preparing static files..."

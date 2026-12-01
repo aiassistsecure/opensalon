@@ -35,7 +35,9 @@ import json
 from decimal import Decimal
 from pathlib import Path
 
-from django.test import TestCase
+from django.db import connection
+from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -282,6 +284,40 @@ class ColorLanguageFlowTests(WebuiTestBase):
         entry = self._pack_entry(appt.pk)
         self.assertEqual(entry["sale_state"], "finalized")
         self.assertEqual(entry["status"], "completed")
+
+    @override_settings(DAYBOOK_DEFER_TILL=True)
+    def test_first_paint_skips_sales_and_full_details_still_resolve_them(self):
+        appt = self._today_appt()
+        sale = self._post("webui:daybook_checkout", {
+            "appointment_id": appt.pk, "method": "godaddy", "products": [],
+        })
+        self.assertEqual(sale.status_code, 200)
+        for route in ("webui:daybook", "webui:daybook_fragment"):
+            with CaptureQueriesContext(connection) as queries:
+                page = self.client.get(reverse(route), {"date": self._today()})
+            self.assertContains(page, "data-till-pending")
+            self.assertContains(page, f'data-appt="{appt.pk}"')
+            self.assertFalse(any('FROM "checkout_sale"' in q["sql"] for q in queries))
+        self.assertEqual(self._pack_entry(appt.pk)["sale_state"], "open")
+        sync = self.client.get(reverse("webui:daybook"), {"date": self._today(), "till": "full"})
+        self.assertContains(sync, "st-checkout")
+        self.assertNotContains(sync, "data-till-pending")
+
+    def test_embedded_idle_poll_and_sale_only_write(self):
+        self._today_appt()
+        url = reverse("webui:daybook_pack")
+        params = {"date": self._today(), "live": "1"}
+        first = self.client.get(url, params).json()
+        if not first["proof"]:
+            self.skipTest("requires an exclusive native embedded database")
+        params.update(proof=first["proof"], stamp=first["version"])
+        with self.assertNumQueries(0):
+            same = self.client.get(url, params)
+        self.assertFalse(same.json()["changed"])
+        Sale.objects.create(salon=self.salon, client=self.person)
+        fresh = self.client.get(url, params).json()
+        self.assertTrue(fresh["changed"])
+        self.assertNotEqual(fresh["proof"], first["proof"])
 
     def test_prepay_from_booked_lands_green(self):
         # Mark's prepay: a booked guest settles before anyone

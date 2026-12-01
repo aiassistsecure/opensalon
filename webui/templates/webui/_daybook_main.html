@@ -49,6 +49,9 @@
       </div>
     </section>
 
+    {% if defer_till %}
+    <small data-till-pending role="status">Loading checkout colors… <a href="?date={{ day|date:'Y-m-d' }}&amp;till=full{% if cat_filter %}&amp;cat={{ cat_filter|urlencode }}{% endif %}{% if status_filter %}&amp;status={{ status_filter|urlencode }}{% endif %}">Load with full details</a></small>
+    {% endif %}
     <section class="book">
       <div class="bookscroll" id="bookscroll">
         <div class="colheads" style="--cols:{{ staff_columns|length }}{% if grid_tracks %};--tracks:{{ grid_tracks }}{% endif %}">

@@ -1230,7 +1230,7 @@
 
     document.addEventListener("click", function (event) {
       var a = event.target.closest('a[href*="?date="]');
-      if (!a || !layoutEl.contains(a)) return;
+      if (!a || !layoutEl.contains(a) || a.closest("[data-till-pending]")) return;
       var m = /date=(\d{4}-\d{2}-\d{2})/.exec(a.getAttribute("href") || "");
       if (!m) return;
       event.preventDefault();
@@ -2186,6 +2186,7 @@
      world actually moved. Polling pauses while a drag is in
      hand: the hand outranks the mirror. */
   var packVersion = null;
+  var packProof = null;
   var pollBusy = false;
   var packAbort = null;
   document.addEventListener("os:recovered", function (event) {
@@ -2749,17 +2750,18 @@
     var requestedDate = currentDate;
     /* A switched day needs a fresh anchor even when the week's
        version stands — the anchor extras describe one day only. */
-    var staleAnchor = model.anchorDate !== requestedDate;
-    var url = "/daybook/pack/?date=" + encodeURIComponent(requestedDate || "") +
+    var pendingTill = layoutEl.querySelector("[data-till-pending]");
+    var staleAnchor = model.anchorDate !== requestedDate || !!pendingTill;
+    var url = "/daybook/pack/?date=" + encodeURIComponent(requestedDate || "") + "&live=1" +
       (packVersion && !staleAnchor
-        ? "&stamp=" + encodeURIComponent(packVersion)
+        ? "&stamp=" + encodeURIComponent(packVersion) + "&proof=" + encodeURIComponent(packProof || "")
         : "");
     fetch(url, { signal: controller.signal })
       .then(function (r) { return r.json(); })
       .then(function (data) {
         if (controller.signal.aborted || requestedDate !== currentDate || !data.version) return;
         var initial = packVersion === null;
-        var moved = data.changed && data.version !== packVersion;
+        var moved = data.changed && (data.version !== packVersion || data.proof !== packProof);
         if (!data.days) return;
         /* Our own writes still in flight (the legacy shadow
            queue, or the embedded store's undrained outbox):
@@ -2779,6 +2781,19 @@
         var prevEntries = snapshotDayEntries(
           model.days && model.days[requestedDate]
         );
+        if ((filtersActive || pendingTill) && data.days[requestedDate]) {
+          var states = new Map(data.days[requestedDate].map(function (entry) {
+            return [String(entry.id), entry.sale_state];
+          }));
+          layoutEl.querySelectorAll(".appt-block[data-appt]").forEach(function (block) {
+            var state = states.get(block.dataset.appt);
+            block.classList.toggle("st-finalized", state === "finalized");
+            block.classList.toggle("st-checkout", state === "open");
+            block.dataset.saleClass = saleClassOf({sale_state: state});
+          });
+          if (pendingTill) pendingTill.remove();
+        }
+        packProof = data.proof || null;
         packVersion = data.version;
         buildModel(data, requestedDate);
         pollChange = diffDayEntries(
