@@ -620,7 +620,8 @@ KNOWN_KEYS = {
                         "service_id", "service_external_id", "cadence",
                         "interval_weeks", "weekday", "start_time",
                         "start_date", "end_date", "occurrence_count",
-                        "active", "created_at", "updated_at"},
+                        "active", "skipped_dates", "cancelled_on",
+                        "created_at", "updated_at"},
 }
 
 TOP_LEVEL_KEYS = set(SECTIONS) | {"counts"}
@@ -1833,6 +1834,10 @@ def _validate(data):
         _checked_date(row["start_date"], "standing_series")
         if row.get("end_date") is not None:
             _checked_date(row["end_date"], "standing_series")
+        if row.get("cancelled_on") is not None:
+            _checked_date(row["cancelled_on"], "standing_series")
+        for skipped in row.get("skipped_dates") or []:
+            _checked_date(skipped, "standing_series")
 
 
 def _ref(mapping, old_id, what):
@@ -4753,7 +4758,9 @@ class Command(BaseCommand):
                     "interval_weeks": series.interval_weeks,
                     "end_date": series.end_date,
                     "occurrence_count": series.occurrence_count,
-                    "active": series.active})
+                    "active": series.active,
+                    "skipped_dates": list(series.skipped_dates or []),
+                    "cancelled_on": series.cancelled_on})
         total = len(data["standing_series"])
         for seen, row in enumerate(data["standing_series"], 1):
             tick(seen, total, "standing_series")
@@ -4777,6 +4784,10 @@ class Command(BaseCommand):
                     if row.get("end_date") is not None else None),
                 "occurrence_count": row.get("occurrence_count"),
                 "active": row["active"],
+                "skipped_dates": list(row.get("skipped_dates") or []),
+                "cancelled_on": (
+                    _checked_date(row["cancelled_on"], "standing_series")
+                    if row.get("cancelled_on") is not None else None),
             }
             series_part.apply(
                 (client.pk, staff_member.pk,

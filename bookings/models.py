@@ -410,6 +410,15 @@ class StandingSeries(StrictConstraints):
     end_date = models.DateField(null=True, blank=True)
     occurrence_count = models.PositiveIntegerField(null=True, blank=True)
     active = models.BooleanField(default=True)
+    # SA-2: occurrence dates the desk moved away from this series
+    # (bookings.standing.move_occurrence). Stored as ISO date
+    # strings; generation skips them so a moved occurrence is
+    # never resurrected. The moved appointment itself is detached.
+    skipped_dates = models.JSONField(default=list, blank=True)
+    # SA-2: date the whole series was cancelled via
+    # bookings.standing.cancel_series (future occurrences were
+    # cancelled, past ones untouched). NULL while not cancelled.
+    cancelled_on = models.DateField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

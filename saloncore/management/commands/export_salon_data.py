@@ -899,6 +899,8 @@ class Command(BaseCommand):
                     "end_date": _dt(r.end_date),
                     "occurrence_count": r.occurrence_count,
                     "active": r.active,
+                    "skipped_dates": list(r.skipped_dates or []),
+                    "cancelled_on": _dt(r.cancelled_on),
                     "created_at": _dt(r.created_at),
                     "updated_at": _dt(r.updated_at),
                 }
