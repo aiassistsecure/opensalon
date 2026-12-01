@@ -4,7 +4,7 @@ set -euo pipefail
 SECONDS=0
 cd "$(dirname "$0")/.."
 app="$PWD"
-engine_rev=26b385fb8f2c1a1f337624db66156a349a588a2f
+engine_rev=5a4fc4ddc17819f561f4e92c626b1c14ae58eb8c
 checkpoint=opensalon_mint/checkpoints/native-live-v1.bin
 
 if [[ -n ${MINT_TEST_ROOT:-} ]]; then
@@ -51,8 +51,15 @@ if [[ -z "$current" || ! -s "$cache/installed.sha256" || "$current" != "$(cat "$
     "$py" -m maturin build --release --interpreter "$(cygpath -w "$py")" --out "$(cygpath -w "$wheels")"
   )
   "$py" -m pip install --force-reinstall --no-deps "$wheels"/*.whl
-  fingerprint > "$cache/installed.sha256"
+  installed="$(fingerprint)"
+  expected="$("$py" -c 'import hashlib, sys, zipfile; z = zipfile.ZipFile(sys.argv[1]); (binding,) = [p for p in z.namelist() if p.startswith("nedb/_native") and p.endswith(".pyd")]; print(hashlib.sha256(z.read(binding)).hexdigest())' "$wheels"/*.whl)"
+  [[ "$installed" == "$expected" ]] || { echo "Loaded binding differs from the built wheel" >&2; exit 1; }
+  echo "$installed" > "$cache/installed.sha256"
+  current="$installed"
 fi
+
+echo "Embedded NEDB revision $engine_rev | native SHA-256 $current"
+"$py" -c 'import nedb._native as n; from importlib.metadata import version; print("nedb-engine", version("nedb-engine"), "|", n.__file__)'
 
 export NEDB_DATA_DIR="$(cygpath -w "$root")"
 export POSTGRES_DB=opensalon_mint OPENSALON_NEDB_EMBEDDED=1 NITRO_NEDB_HYDRATION=true
