@@ -1832,3 +1832,17 @@ body.side-collapsed .account-card { display: none; }
   font: 600 13px var(--font-b); color: #0b1020;
   background: linear-gradient(120deg, #fbbf24, #f59e0b);
 }
+
+.daybook-drawers { display:flex; flex-wrap:wrap; gap:8px; align-items:flex-start; }
+.daybook-drawers details { background:var(--surface, #fffdf7); border:1px solid #e5ddc6; border-radius:10px; }
+.daybook-drawers summary { cursor:pointer; padding:6px 12px; font-weight:600; }
+.daybook-drawers details[open] { flex-basis:100%; }
+#modify-dialog { margin:auto; max-height:88vh; overflow:auto; }
+#modify-dialog::backdrop { background:rgba(10,12,24,.5); }
+#modify-dialog [hidden], #move-tray[hidden] { display:none; }
+#modify-dialog h2 { margin:0; }
+#modify-menu, #move-tray { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+#modify-error { color:#9a2637; }
+#move-tray { position:fixed; z-index:90; bottom:16px; left:50%; transform:translateX(-50%); background:#fffdf7; color:#212635; padding:12px; border:1px solid #d3c8aa; border-radius:12px; box-shadow:0 4px 18px #0002; }
+
+#detailRail[data-current=""] .rail-modify { display:none; }

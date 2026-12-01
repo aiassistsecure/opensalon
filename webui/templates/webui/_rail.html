@@ -98,4 +98,7 @@
     <div class="rail-date">Select an appointment on the book to see its detail.</div></div></div>
   {% endif %}
   </div>
+  {% if user.is_staff and perms.bookings.change_appointment %}
+    <button type="button" class="btn-ghost rail-modify">Modifications</button>
+  {% endif %}
 </aside>
