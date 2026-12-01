@@ -35,6 +35,7 @@ start times a client can pick:
 from datetime import datetime, timedelta
 
 from bookings.availability import available_slots as _availability_slots
+from bookings.slot_ranking import rank_slot_starts
 
 SLOT_STEP_MINUTES = 15
 
@@ -80,10 +81,12 @@ def available_slots(staff, date, service_duration, *, step_minutes=SLOT_STEP_MIN
             (keyword-only, default :data:`SLOT_STEP_MINUTES`).
 
     Returns:
-        Chronologically ordered ``list`` of aware ``datetime``
-        start times (in the salon timezone, as produced by the
-        availability delegate). Empty when the staff member is not
-        bookable online, is unrostered that weekday, or no free
+        ``list`` of aware ``datetime`` start times (in the salon
+        timezone, as produced by the availability delegate), ranked
+        gap-first by the shared
+        :func:`bookings.slot_ranking.rank_slot_starts` — the same
+        order the desk door exposes. Empty when the staff member is
+        not bookable online, is unrostered that weekday, or no free
         interval is long enough for the service.
     """
     if staff is None or not getattr(staff, "active", False):
@@ -120,7 +123,7 @@ def available_slots(staff, date, service_duration, *, step_minutes=SLOT_STEP_MIN
             while start + duration <= interval.end:
                 starts.append(start)
                 start += step
-    return sorted(set(starts))
+    return rank_slot_starts(staff, date, duration, sorted(set(starts)))
 
 
 # Readable alias for call sites that want start times, not intervals.

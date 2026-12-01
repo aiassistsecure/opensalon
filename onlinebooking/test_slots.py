@@ -44,10 +44,12 @@ class AvailableSlotsTests(TestCase):
 
     def test_steps_every_15_minutes_and_service_must_fit(self):
         self._roster(start=(9, 0), end=(11, 0))
+        # GB-2: starts are gap-ranked, not chronological — clean
+        # fills (9:00, 9:30, 10:00) ahead of fragmenting ones.
         self.assertEqual(
             available_slots(self.staff, MONDAY, 60),
-            [at(MONDAY, 9), at(MONDAY, 9, 15), at(MONDAY, 9, 30),
-             at(MONDAY, 9, 45), at(MONDAY, 10)],
+            [at(MONDAY, 9), at(MONDAY, 9, 30), at(MONDAY, 10),
+             at(MONDAY, 9, 15), at(MONDAY, 9, 45)],
         )
 
     def test_accepts_timedelta_and_service_durations(self):
@@ -58,7 +60,14 @@ class AvailableSlotsTests(TestCase):
             expected,
         )
         self.assertEqual(available_slots(self.staff, MONDAY, self.service), expected)
-        self.assertEqual(expected[-1], at(MONDAY, 10, 15))
+        # Same candidate set as before GB-2 ranking; 10:15 (a clean
+        # end-anchored fill) is among them, ranked not last.
+        self.assertEqual(
+            sorted(expected),
+            [at(MONDAY, 9), at(MONDAY, 9, 15), at(MONDAY, 9, 30),
+             at(MONDAY, 9, 45), at(MONDAY, 10), at(MONDAY, 10, 15)],
+        )
+        self.assertEqual(expected[0], at(MONDAY, 9))
 
     def test_toggle_off_staff_returns_empty(self):
         offline = StaffMember.objects.create(
@@ -89,7 +98,8 @@ class AvailableSlotsTests(TestCase):
         self.assertNotIn(at(MONDAY, 10, 30), result)
         self.assertNotIn(at(MONDAY, 11), result)
         self.assertIn(at(MONDAY, 11, 45), result)
-        self.assertEqual(result, sorted(result))
+        # Order is gap-ranked since GB-2 (see bookings.test_slot_ranking);
+        # membership above is what this test pins.
 
     def test_cancelled_appointment_does_not_block(self):
         self._roster(start=(9, 0), end=(10, 0))

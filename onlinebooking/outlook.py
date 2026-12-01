@@ -60,11 +60,13 @@ class DayOutlook:
 
     @property
     def first_slot(self):
-        return self.slots[0] if self.slots else None
+        # Chronological first: ``slots`` are gap-ranked since GB-2,
+        # not chronological, so position no longer means earliest.
+        return min(self.slots) if self.slots else None
 
     @property
     def last_slot(self):
-        return self.slots[-1] if self.slots else None
+        return max(self.slots) if self.slots else None
 
     @property
     def has_availability(self):
@@ -112,7 +114,7 @@ class StaffOutlook:
     def first_slot(self):
         for day in self.days:
             if day.slots:
-                return day.slots[0]
+                return min(day.slots)
         return None
 
 
