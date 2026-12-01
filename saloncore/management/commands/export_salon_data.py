@@ -179,7 +179,9 @@ import json
 
 from django.core.management.base import BaseCommand, CommandError
 
-from bookings.models import Appointment, AppointmentNote, Break
+from bookings.models import (
+    Appointment, AppointmentNote, Break, StandingSeries,
+)
 from checkout.models import (
     Cashup,
     ClientMembership,
@@ -401,6 +403,9 @@ class Command(BaseCommand):
         ).select_related("client", "template")
         patch_test_records = PatchTestRecord.objects.filter(
             client_id__in=client_ids).select_related("client")
+        standing_series = StandingSeries.objects.filter(
+            client_id__in=client_ids).select_related(
+                "client", "staff_member", "service")
 
         data = {
             "salons": [
@@ -838,6 +843,28 @@ class Command(BaseCommand):
                     "submitted_at": _dt(s.submitted_at),
                 }
                 for s in form_submissions
+            ],
+            "standing_series": [
+                {
+                    "id": r.id, "client_id": r.client_id,
+                    "client_external_id": r.client.external_id,
+                    "staff_member_id": r.staff_member_id,
+                    "staff_member_external_id": r.staff_member.external_id,
+                    "service_id": r.service_id,
+                    "service_external_id": (
+                        r.service.external_id if r.service else None),
+                    "cadence": r.cadence,
+                    "interval_weeks": r.interval_weeks,
+                    "weekday": r.weekday,
+                    "start_time": _dt(r.start_time),
+                    "start_date": _dt(r.start_date),
+                    "end_date": _dt(r.end_date),
+                    "occurrence_count": r.occurrence_count,
+                    "active": r.active,
+                    "created_at": _dt(r.created_at),
+                    "updated_at": _dt(r.updated_at),
+                }
+                for r in standing_series
             ],
             "patch_test_records": [
                 {
