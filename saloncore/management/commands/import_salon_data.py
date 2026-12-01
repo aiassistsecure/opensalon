@@ -491,12 +491,13 @@ KNOWN_KEYS = {
     "service_categories": {"id", "salon_id", "name", "sort_order",
                            "active"},
     "services": {"id", "category_id", "external_id", "name",
-                 "description", "service_minutes",
+                 "description", "service_minutes", "apply_minutes",
                  "processing_minutes", "finishing_minutes", "active",
                  "payload"},
     "staff_levels": {"id", "salon_id", "name", "sort_order", "active"},
     "service_prices": {"id", "service_id", "staff_level_id", "amount",
-                       "is_from", "active"},
+                       "is_from", "apply_minutes", "processing_minutes",
+                       "finishing_minutes", "active"},
     "clients": {"id", "salon_id", "external_id", "first_name",
                 "last_name", "email", "phone", "sms_opt_in",
                 "email_opt_in", "active", "created_at", "payload"},
@@ -1937,6 +1938,7 @@ def _build_slice1_previews(data):
             "name": svc.name, "category": db_cat.get(svc.category_id),
             "description": svc.description,
             "service_minutes": svc.service_minutes,
+            "apply_minutes": svc.apply_minutes,
             "processing_minutes": svc.processing_minutes,
             "finishing_minutes": svc.finishing_minutes,
             "active": svc.active, "payload": svc.payload}
@@ -1946,6 +1948,7 @@ def _build_slice1_previews(data):
             "category": cat_key.get(str(row["category_id"])),
             "description": row.get("description", ""),
             "service_minutes": row["service_minutes"],
+            "apply_minutes": row.get("apply_minutes", 0),
             "processing_minutes": row.get("processing_minutes", 0),
             "finishing_minutes": row.get("finishing_minutes", 0),
             "active": row["active"]}
@@ -1964,7 +1967,10 @@ def _build_slice1_previews(data):
             {"external_id": svc.external_id, "name": svc.name},
             db_cat.get(svc.category_id))
     planned = {(db_svc.get(p.service_id), db_level.get(p.staff_level_id)): {
-        "amount": p.amount, "is_from": p.is_from, "active": p.active}
+        "amount": p.amount, "is_from": p.is_from,
+        "apply_minutes": p.apply_minutes,
+        "processing_minutes": p.processing_minutes,
+        "finishing_minutes": p.finishing_minutes, "active": p.active}
         for p in ServicePrice.objects.all()}
     for i, row in enumerate(data["service_prices"]):
         svc = file_svc_key.get(str(row["service_id"]))
@@ -1972,7 +1978,11 @@ def _build_slice1_previews(data):
         key = (svc, lvl) if svc and lvl else None
         _preview_tally(previews["service_prices"], planned, key, {
             "amount": Decimal(str(row["amount"])),
-            "is_from": row["is_from"], "active": row["active"]}, i)
+            "is_from": row["is_from"],
+            "apply_minutes": row.get("apply_minutes"),
+            "processing_minutes": row.get("processing_minutes"),
+            "finishing_minutes": row.get("finishing_minutes"),
+            "active": row["active"]}, i)
     return previews
 
 
@@ -3063,6 +3073,7 @@ class Command(BaseCommand):
                 "name": svc.name, "category": svc.category,
                 "description": svc.description,
                 "service_minutes": svc.service_minutes,
+                "apply_minutes": svc.apply_minutes,
                 "processing_minutes": svc.processing_minutes,
                 "finishing_minutes": svc.finishing_minutes,
                 "active": svc.active, "payload": svc.payload}
@@ -3078,6 +3089,7 @@ class Command(BaseCommand):
                 "category": _ref(categories, row["category_id"], "category"),
                 "description": row.get("description", ""),
                 "service_minutes": row["service_minutes"],
+                "apply_minutes": row.get("apply_minutes", 0),
                 "processing_minutes": row.get("processing_minutes", 0),
                 "finishing_minutes": row.get("finishing_minutes", 0),
                 "active": row["active"],
@@ -3106,6 +3118,9 @@ class Command(BaseCommand):
             price_part.seed(
                 (price.service_id, price.staff_level_id), price, {
                     "amount": price.amount, "is_from": price.is_from,
+                    "apply_minutes": price.apply_minutes,
+                    "processing_minutes": price.processing_minutes,
+                    "finishing_minutes": price.finishing_minutes,
                     "active": price.active})
         prices = {}
         prices_by_pair = {}
@@ -3123,6 +3138,9 @@ class Command(BaseCommand):
             defaults = {
                 "amount": amount,
                 "is_from": row["is_from"],
+                "apply_minutes": row.get("apply_minutes"),
+                "processing_minutes": row.get("processing_minutes"),
+                "finishing_minutes": row.get("finishing_minutes"),
                 "active": row["active"],
             }
             price_obj, _created = price_part.apply(

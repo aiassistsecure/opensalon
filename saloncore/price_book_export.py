@@ -25,7 +25,7 @@ Columns are only real fields:
 - ``category_id`` / ``category_name``: the service's category.
 - ``service_id`` / ``service_name`` / ``description`` /
   ``external_id``: the service itself.
-- ``service_minutes`` / ``processing_minutes`` /
+- ``service_minutes`` / ``apply_minutes`` / ``processing_minutes`` /
   ``finishing_minutes`` / ``total_minutes``: the duration
   segments. ``processing_minutes`` is the gap / processing
   segment (the segment a previous system's ``gapTime`` maps
@@ -37,7 +37,10 @@ Columns are only real fields:
 - ``service_price_id`` / ``amount`` / ``is_from`` /
   ``price_active``: the price itself (empty for an unpriced
   service). ``amount`` is formatted to two decimal places as
-  a string, ``"85.00"``.
+  a string, ``"85.00"``. ``price_apply_minutes`` /
+  ``price_processing_minutes`` / ``price_finishing_minutes``
+  are the price's per-level phase overrides (PT-1), verbatim
+  (empty = inherit from the service).
 - ``payload``: the service's verbatim source record
   (``Service.payload``, TF-10), included ONLY when non-empty --
   as a dict key on the dict export, and as an extra CSV column
@@ -108,6 +111,7 @@ PRICE_BOOK_FIELDNAMES = [
     "description",
     "external_id",
     "service_minutes",
+    "apply_minutes",
     "processing_minutes",
     "finishing_minutes",
     "total_minutes",
@@ -117,6 +121,9 @@ PRICE_BOOK_FIELDNAMES = [
     "service_price_id",
     "amount",
     "is_from",
+    "price_apply_minutes",
+    "price_processing_minutes",
+    "price_finishing_minutes",
     "price_active",
 ]
 PRICE_BOOK_EXPORT_FIELDNAMES = PRICE_BOOK_FIELDNAMES
@@ -140,6 +147,7 @@ def _base_record(salon_id, service):
         "description": service.description,
         "external_id": service.external_id,
         "service_minutes": service.service_minutes,
+        "apply_minutes": service.apply_minutes,
         "processing_minutes": service.processing_minutes,
         "finishing_minutes": service.finishing_minutes,
         "total_minutes": service.total_minutes,
@@ -149,6 +157,9 @@ def _base_record(salon_id, service):
         "service_price_id": None,
         "amount": None,
         "is_from": None,
+        "price_apply_minutes": None,
+        "price_processing_minutes": None,
+        "price_finishing_minutes": None,
         "price_active": None,
     }
     payload = getattr(service, "payload", None)
@@ -167,6 +178,9 @@ def _record(salon_id, service, price):
             "service_price_id": price.pk,
             "amount": _money(price.amount),
             "is_from": bool(price.is_from),
+            "price_apply_minutes": price.apply_minutes,
+            "price_processing_minutes": price.processing_minutes,
+            "price_finishing_minutes": price.finishing_minutes,
             "price_active": bool(price.active),
         })
     return record

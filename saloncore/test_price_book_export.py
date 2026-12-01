@@ -57,10 +57,12 @@ class PriceBookExportTests(TestCase):
             PRICE_BOOK_FIELDNAMES,
             ["salon_id", "category_id", "category_name", "service_id",
              "service_name", "description", "external_id",
-             "service_minutes", "processing_minutes", "finishing_minutes",
+             "service_minutes", "apply_minutes", "processing_minutes",
+             "finishing_minutes",
              "total_minutes", "service_active", "staff_level_id",
              "staff_level_name", "service_price_id", "amount",
-             "is_from", "price_active"],
+             "is_from", "price_apply_minutes", "price_processing_minutes",
+             "price_finishing_minutes", "price_active"],
         )
         self.assertEqual(EXPORT_FIELDNAMES, PRICE_BOOK_FIELDNAMES)
         rows = list(csv.reader(io.StringIO(
@@ -79,6 +81,7 @@ class PriceBookExportTests(TestCase):
             "description": "",
             "external_id": "",
             "service_minutes": 45,
+            "apply_minutes": 0,
             "processing_minutes": 30,
             "finishing_minutes": 15,
             "total_minutes": 90,
@@ -88,6 +91,9 @@ class PriceBookExportTests(TestCase):
             "service_price_id": self.price_junior.pk,
             "amount": "65.00",
             "is_from": False,
+            "price_apply_minutes": None,
+            "price_processing_minutes": None,
+            "price_finishing_minutes": None,
             "price_active": True,
         })
         self.assertEqual(records[1]["staff_level_name"], "Level 6")
