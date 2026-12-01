@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from saloncore.models import (
+    Location,
     PriceChange,
     Resource,
     Salon,
@@ -17,6 +18,13 @@ class SalonAdmin(admin.ModelAdmin):
     list_display = ("name", "timezone", "currency", "created_at", "updated_at")
     search_fields = ("name", "timezone", "currency")
     list_filter = ("currency",)
+
+
+@admin.register(Location)
+class LocationAdmin(admin.ModelAdmin):
+    list_display = ("name", "salon", "city", "phone", "timezone", "is_active")
+    search_fields = ("name", "city", "salon__name")
+    list_filter = ("is_active", "salon")
 
 
 @admin.register(ServiceCategory)

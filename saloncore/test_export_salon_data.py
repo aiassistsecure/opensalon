@@ -74,7 +74,7 @@ class ExportSalonDataTests(TestCase):
         data, out = self.run_export()
         self.assertIn("EXPORT_SUMMARY", out)
         self.assertEqual(data["counts"], {
-            "salons": 1, "service_categories": 1, "services": 1,
+            "salons": 1, "locations": 0, "service_categories": 1, "services": 1,
             "staff_levels": 1, "service_prices": 1, "resources": 0,
             "service_resource_requirements": 0, "clients": 2,
             "client_notes": 1, "staff_members": 1, "staff_services": 0,

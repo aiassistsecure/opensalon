@@ -212,6 +212,7 @@ from clients.models import (
 )
 from messaging.models import Campaign, CampaignSend, ReminderSend
 from saloncore.models import (
+    Location,
     PriceChange,
     Resource,
     Salon,
@@ -329,6 +330,7 @@ class Command(BaseCommand):
             if not salons.exists():
                 raise CommandError(f"No salon named {options['salon']!r}.")
         salon_ids = list(salons.values_list("id", flat=True))
+        locations = Location.objects.filter(salon_id__in=salon_ids)
 
         categories = ServiceCategory.objects.filter(salon_id__in=salon_ids)
         category_ids = list(categories.values_list("id", flat=True))
@@ -438,6 +440,21 @@ class Command(BaseCommand):
                 }
                 for s in salons
             ],
+            "locations": [
+                {
+                    "id": loc.id, "salon_id": loc.salon_id,
+                    "name": loc.name,
+                    "address_line1": loc.address_line1,
+                    "address_line2": loc.address_line2,
+                    "city": loc.city, "region": loc.region,
+                    "postal_code": loc.postal_code,
+                    "phone": loc.phone, "timezone": loc.timezone,
+                    "is_active": loc.is_active,
+                    "created_at": _dt(loc.created_at),
+                    "updated_at": _dt(loc.updated_at),
+                }
+                for loc in locations
+            ],
             "service_categories": [
                 {
                     "id": c.id, "salon_id": c.salon_id, "name": c.name,
@@ -481,6 +498,7 @@ class Command(BaseCommand):
             "resources": [
                 {
                     "id": r.id, "salon_id": r.salon_id, "name": r.name,
+                    "location_id": r.location_id,
                     "kind": r.kind, "capacity": r.capacity,
                     "active": r.active,
                 }
