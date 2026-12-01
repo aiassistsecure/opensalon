@@ -49,10 +49,13 @@ class OutlookExportTests(TestCase):
         self.assertEqual(row["slot_count"], "5")
         self.assertEqual(row["first_slot"], at(MONDAY, 9).isoformat())
         self.assertEqual(row["last_slot"], at(MONDAY, 10).isoformat())
+        # GB-2: slots carry the shared gap-ranked order (clean
+        # fills 9:00/9:30/10:00 ahead of fragmenting 9:15/9:45).
         self.assertEqual(
             row["slots"].split(";"),
-            [at(MONDAY, 9, m).isoformat() for m in (0, 15, 30, 45)]
-            + [at(MONDAY, 10).isoformat()],
+            [at(MONDAY, 9, m).isoformat() for m in (0, 30)]
+            + [at(MONDAY, 10).isoformat()]
+            + [at(MONDAY, 9, m).isoformat() for m in (15, 45)],
         )
         # Dict export agrees with the CSV and the outlook service.
         records = export_outlook(self.salon, 60, days=1, start_date=MONDAY)
