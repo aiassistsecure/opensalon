@@ -535,7 +535,7 @@ class SalonDataParityTests(TestCase):
                    "payload"), (), ("stock_on_hand",)),
             ("sales", self.sale, export_sales(s), "id",
              ident("id", "salon_id", "client_id", "status",
-                   "discount_amount", "created_at", "completed_at",
+                   "discount_amount", "tip_amount", "created_at", "completed_at",
                    "voided_at", "void_reason"),
              ("client_external_id",), ()),
             ("sale_items", self.item, export_sale_items(s), "id",

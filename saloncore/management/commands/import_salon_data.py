@@ -563,7 +563,7 @@ KNOWN_KEYS = {
                         "staff_member_external_id", "date", "is_off",
                         "start_time", "end_time"},
     "sales": {"id", "salon_id", "client_id", "client_external_id",
-              "status", "discount_amount", "created_at",
+              "status", "discount_amount", "tip_amount", "created_at",
               "completed_at", "voided_at", "void_reason"},
     "sale_items": {"id", "sale_id", "kind", "service_id",
                    "service_external_id", "product_id",
@@ -1493,6 +1493,17 @@ def _validate(data):
                 raise CommandError(
                     f"Bad sales discount_amount: "
                     f"{row.get('discount_amount')!r} is negative.")
+        if "tip_amount" in row:
+            try:
+                tip = Decimal(str(row["tip_amount"]))
+            except (InvalidOperation, ValueError) as exc:
+                raise CommandError(
+                    f"Bad sales tip_amount: "
+                    f"{row.get('tip_amount')!r}.") from exc
+            if tip < 0:
+                raise CommandError(
+                    f"Bad sales tip_amount: "
+                    f"{row.get('tip_amount')!r} is negative.")
         for field in ("completed_at", "voided_at"):
             if row.get(field) is not None:
                 _checked_datetime(
@@ -2844,6 +2855,10 @@ def _build_slice5_previews(data):
                 Decimal(str(row["discount_amount"]))
                 if row.get("discount_amount") is not None
                 else Decimal("0.00")),
+            "tip_amount": (
+                Decimal(str(row["tip_amount"]))
+                if row.get("tip_amount") is not None
+                else Decimal("0.00")),
             "completed_at": completed, "voided_at": voided,
             "void_reason": row.get("void_reason", "")}
 
@@ -4071,6 +4086,10 @@ class Command(BaseCommand):
                 "discount_amount": (
                     Decimal(str(row["discount_amount"]))
                     if row.get("discount_amount") is not None
+                    else Decimal("0.00")),
+                "tip_amount": (
+                    Decimal(str(row["tip_amount"]))
+                    if row.get("tip_amount") is not None
                     else Decimal("0.00")),
                 "completed_at": completed_at,
                 "voided_at": voided_at,

@@ -2290,6 +2290,20 @@ def _do_checkout(appt, payload, *, lock_rows=False):
             raise ValueError(
                 "discount_amount must not exceed the amount it discounts"
             )
+        # The guest's tip (2026-12-01): an amount the desk keys
+        # in at the till. Recorded on the sale, charged on top
+        # of the ticket through the chosen tender, and passed
+        # through to the stylists in payroll — never revenue.
+        tip = Decimal("0")
+        raw_tip = payload.get("tip")
+        if raw_tip not in (None, ""):
+            try:
+                tip = Decimal(str(raw_tip))
+            except (InvalidOperation, TypeError, ValueError):
+                raise ValueError("bad tip") from None
+            if tip < 0:
+                raise ValueError("tip must not be negative")
+            tip = tip.quantize(Decimal("0.01"))
     except ValueError as exc:
         return str(exc), None, None
     sale = Sale.objects.create(salon=salon, client=appt.client)
@@ -2338,6 +2352,14 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         except ValueError as exc:
             sale.delete()
             return str(exc), None, None
+    if tip > 0:
+        from checkout.sales import apply_tip
+
+        try:
+            apply_tip(sale, tip)
+        except ValueError as exc:
+            sale.delete()
+            return str(exc), None, None
     # Deposits settle first: the amount still due is the total
     # less what the visit already has on file.
     deposit_applied = min(held_total(visit), sale.total)
@@ -2360,6 +2382,11 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         min(appt_line_total, due) if bundle is not None else Decimal("0")
     )
     due -= package_applied
+    # The tip rides the chosen tender on top of what is still
+    # due — held value (deposits, gift cards, packages) settles
+    # the ticket's services, never the guest's tip. On the
+    # GoDaddy route the keyed amount includes it the same way.
+    due += tip
     if method == "godaddy" and due > 0:
         try:
             pending = begin_godaddy_payment(sale, amount=due)
@@ -2470,6 +2497,10 @@ def day_book_checkout(request):
                     _price_label(sale.discount_total)
                     if sale.discount_total else ""
                 ),
+                "tip_amount": str(sale.tip),
+                "tip_amount_label": (
+                    _price_label(sale.tip) if sale.tip else ""
+                ),
                 "pending": True,
                 "tender": "godaddy",
                 "key_in_amount": _price_label(pending.amount),
@@ -2491,7 +2522,11 @@ def day_book_checkout(request):
             }
         )
     receipt = getattr(sale, "receipt", None)
-    amount_due = sale.total - applied - gift_applied - package_applied
+    # What the chosen tender actually charged: the ticket net
+    # of held value, plus the tip (held value never pays a tip).
+    amount_due = (
+        sale.total - applied - gift_applied - package_applied + sale.tip
+    )
     return JsonResponse(
         {
             "ok": True,
@@ -2514,6 +2549,10 @@ def day_book_checkout(request):
             "package_applied": str(package_applied),
             "package_applied_label": (
                 _price_label(package_applied) if package_applied else ""
+            ),
+            "tip_amount": str(sale.tip),
+            "tip_amount_label": (
+                _price_label(sale.tip) if sale.tip else ""
             ),
             "amount_due": str(amount_due),
             "amount_due_label": _price_label(amount_due),
@@ -6274,6 +6313,8 @@ def _payroll_context(request):
                 "rate_label": rate_label,
                 "time_label": _duration_label(row.paid_work_minutes),
                 "pay_label": _money_label(row.pay_amount),
+                "tips_label": _money_label(row.tips),
+                "due_label": _money_label(row.total_due),
                 "flags_label": "; ".join(
                     _PAYROLL_FLAG_LABELS.get(flag, flag) for flag in row.flags
                 ),
@@ -6289,10 +6330,14 @@ def _payroll_context(request):
         "presets": PAYROLL_PRESETS,
         "export_query": f"preset=custom&start={start}&end={end}",
         "total_pay_label": _money_label(report.total_pay),
+        "total_tips_label": _money_label(report.total_tips),
+        "total_due_label": _money_label(report.total_due),
         "total_revenue_label": _money_label(report.total_service_revenue),
         "unattributed_label": _money_label(
             report.unattributed_service_revenue),
         "has_unattributed": report.unattributed_service_revenue > 0,
+        "unattributed_tips_label": _money_label(report.unattributed_tips),
+        "has_unattributed_tips": report.unattributed_tips > 0,
     }
     return salon, ctx
 
@@ -6306,9 +6351,11 @@ def payroll_page(request):
     at the stylist's own rate; below goal pays the fallback
     hourly rate on paid tracked time instead. Never both.
 
-    Tips are NOT in this run yet: core sales do not record
-    tips, so the page says so rather than showing a wrong
-    figure.
+    Tips are in the run as their own column: each sale's
+    recorded tip, split across the stylists who performed its
+    services (insights.staff_tips), passed through whole on
+    top of the goal-gated pay — never part of the goal test
+    or the commission base.
     """
     salon, ctx = _payroll_context(request)
     ctx.update({"salon": salon, "nav_key": "payroll"})
@@ -6385,7 +6432,7 @@ def payroll_export_pdf(request):
     small.leading = 10.5
     header = [
         "Stylist", "Days", "Period goal", "Services", "Goal",
-        "Basis", "Rate", "Time paid", "Pay", "Flags",
+        "Basis", "Rate", "Pay", "Tips", "Total due", "Flags",
     ]
     data = [header]
     for row in report.by_staff:
@@ -6405,8 +6452,9 @@ def payroll_export_pdf(request):
                 "Missed" if row.goal_met is False else "—",
                 basis_label,
                 rate_label,
-                _duration_label(row.paid_work_minutes),
                 _money_label(row.pay_amount),
+                _money_label(row.tips),
+                _money_label(row.total_due),
                 Paragraph(
                     "; ".join(
                         _PAYROLL_FLAG_LABELS.get(flag, flag)
@@ -6420,8 +6468,10 @@ def payroll_export_pdf(request):
         [
             "Totals", "", "",
             _money_label(report.total_service_revenue),
-            "", "", "", "",
+            "", "", "",
             _money_label(report.total_pay),
+            _money_label(report.total_tips),
+            _money_label(report.total_due),
             "",
         ]
     )
@@ -6435,8 +6485,9 @@ def payroll_export_pdf(request):
     table = Table(
         data,
         colWidths=[
-            1.5 * inch, 0.4 * inch, 0.8 * inch, 0.8 * inch, 0.45 * inch,
-            0.8 * inch, 0.65 * inch, 0.6 * inch, 0.75 * inch, 0.95 * inch,
+            1.3 * inch, 0.35 * inch, 0.75 * inch, 0.75 * inch, 0.4 * inch,
+            0.7 * inch, 0.6 * inch, 0.7 * inch, 0.6 * inch, 0.75 * inch,
+            0.4 * inch,
         ],
         repeatRows=1,
     )
@@ -6473,10 +6524,24 @@ def payroll_export_pdf(request):
             )
         )
     story.append(Spacer(1, 0.12 * inch))
+    if report.unattributed_tips > 0:
+        story.append(Spacer(1, 0.12 * inch))
+        story.append(
+            Paragraph(
+                "Unattributed tips: "
+                f"{_money_label(report.unattributed_tips)} — "
+                "tips on completed sales no stylist could be "
+                "credited for; not included in anyone's pay.",
+                styles["BodyText"],
+            )
+        )
+    story.append(Spacer(1, 0.12 * inch))
     story.append(
         Paragraph(
-            "Tips are not included in this run: OpenSalon does not "
-            "record tips on sales yet.",
+            "Tips pass through whole: each sale's tip is split "
+            "across the stylists who performed its services, by "
+            "their share of the sale's service credit. Tips are "
+            "never part of the goal test or the commission base.",
             styles["BodyText"],
         )
     )

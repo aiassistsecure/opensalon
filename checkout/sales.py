@@ -197,11 +197,29 @@ def apply_discount(sale, discount_amount):
     return sale
 
 
+def apply_tip(sale, tip_amount):
+    """Set the tip on an open ``sale``; return it.
+
+    The amount replaces any tip already recorded. It is
+    ``Decimal`` only and never negative; there is no ceiling —
+    a tip only ever adds to what the guest pays, it can never
+    drive a total below zero. The tip is not revenue: it rides
+    settlement (``Sale.settlement_total``) and passes through
+    to the stylists in payroll.
+    """
+    _require_open(sale)
+    sale.tip_amount = _money(tip_amount, "tip_amount")
+    sale.save(update_fields=["tip_amount"])
+    return sale
+
+
 def complete_sale(sale, provider, method=None):
     """Settle an open ``sale`` via ``provider``; return its receipt.
 
-    The amount charged is ``sale.total`` — the net of every
-    recorded discount. Records the completed ``Payment``, marks the sale ``COMPLETED``,
+    The amount charged is ``sale.settlement_total`` — the net
+    of every recorded discount, plus the recorded tip (the tip
+    is the guest's money for the stylist, never revenue, but
+    it is part of the charge). Records the completed ``Payment``, marks the sale ``COMPLETED``,
     appends one SALE ``StockMovement`` per product line, and builds
     the receipt (``checkout.receipts.build_receipt``). On a failed
     charge, records a ``FAILED`` payment, leaves the sale open with
@@ -212,9 +230,9 @@ def complete_sale(sale, provider, method=None):
         raise ValueError("complete_sale needs a payment provider")
     if not list(sale.items.all()):
         raise ValueError("cannot complete an empty sale")
-    total = sale.total
-    if total <= 0:
+    if sale.total <= 0:
         raise ValueError("cannot complete a sale with a non-positive total")
+    total = sale.settlement_total
     if method is None:
         method = getattr(provider, "name", "")
     if method not in dict(Payment.Method.choices):

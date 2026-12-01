@@ -41,6 +41,8 @@
       <th>Rate</th>
       <th>Time paid</th>
       <th>Pay</th>
+      <th>Tips</th>
+      <th>Total due</th>
       <th>Flags</th>
     </tr>
   </thead>
@@ -55,7 +57,9 @@
       <td>{{ row.basis_label }}</td>
       <td>{{ row.rate_label }}</td>
       <td>{{ row.time_label }}</td>
-      <td><b>{{ row.pay_label }}</b></td>
+      <td>{{ row.pay_label }}</td>
+      <td>{{ row.tips_label }}</td>
+      <td><b>{{ row.due_label }}</b></td>
       <td>{{ row.flags_label }}</td>
     </tr>
     {% endfor %}
@@ -70,7 +74,9 @@
       <td></td>
       <td></td>
       <td></td>
-      <td><b>{{ total_pay_label }}</b></td>
+      <td>{{ total_pay_label }}</td>
+      <td>{{ total_tips_label }}</td>
+      <td><b>{{ total_due_label }}</b></td>
       <td></td>
     </tr>
   </tfoot>
@@ -78,7 +84,10 @@
 {% if has_unattributed %}
 <p class="page-msg" role="status">Unattributed service revenue: {{ unattributed_label }} — completed sales no stylist could be credited for. Not included in anyone's pay.</p>
 {% endif %}
-<p class="ins-note">Tips are not in this run yet — OpenSalon doesn't record tips on sales, so no tip figure is shown rather than a wrong one.</p>
+{% if has_unattributed_tips %}
+<p class="page-msg" role="status">Unattributed tips: {{ unattributed_tips_label }} — tips on completed sales no stylist could be credited for. Not included in anyone's pay.</p>
+{% endif %}
+<p class="ins-note">Tips pass through whole — each sale's tip is split across the stylists who performed its services, by their share of the sale's service credit. Tips never count toward the goal or the commission base.</p>
 {% else %}
 <div class="empty-card">
   <h2 class="empty-title">No payroll rows for this period</h2>

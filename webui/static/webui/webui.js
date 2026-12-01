@@ -2453,6 +2453,7 @@
   var coState = {
     appt: null, tender: "cash", products: {}, servicePerformers: {}, additionalAppointments: {},
     lineDiscounts: {}, ticketDiscount: { mode: "percent", value: "" },
+    tip: "",
     settled: false,
   };
 
@@ -2484,7 +2485,9 @@
     });
     var ticket = coState.ticketDiscount || {};
     discount += coDiscountAmount(ticket.mode, ticket.value, gross);
-    return { gross: gross, discount: discount, total: Math.max(0, gross - discount) };
+    var tip = Math.max(0, parseFloat(coState.tip) || 0);
+    tip = Math.round(tip * 100) / 100;
+    return { gross: gross, discount: discount, tip: tip, total: Math.max(0, gross - discount) + tip };
   }
 
   function coUpdateTotals() {
@@ -2492,6 +2495,8 @@
     if (coEl("coSubtotal")) coEl("coSubtotal").textContent = coMoney(t.gross);
     if (coEl("coDiscountTotal")) coEl("coDiscountTotal").textContent = "−" + coMoney(t.discount);
     if (coEl("coDiscountRow")) coEl("coDiscountRow").classList.toggle("hidden", !t.discount);
+    if (coEl("coTipTotal")) coEl("coTipTotal").textContent = "+" + coMoney(t.tip);
+    if (coEl("coTipRow")) coEl("coTipRow").classList.toggle("hidden", !t.tip);
     coEl("coTotal").textContent = coMoney(t.total);
   }
   var coTimer = null;
@@ -2658,10 +2663,12 @@
     coState = {
       appt: apptId, tender: "cash", products: {}, servicePerformers: {}, additionalAppointments: {},
       lineDiscounts: {}, ticketDiscount: { mode: "percent", value: "" },
+      tip: "",
       settled: false,
     };
     if (coEl("coTicketValue")) coEl("coTicketValue").value = "";
     if (coEl("coTicketMode")) coEl("coTicketMode").value = "percent";
+    if (coEl("coTip")) coEl("coTip").value = "";
     coEl("coErr").classList.add("hidden");
     coEl("coReceipt").classList.add("hidden");
     var emailRow0 = coEl("coEmailRow");
@@ -2732,6 +2739,12 @@
       };
       coEl("coTicketValue").addEventListener("input", ticketEvent);
       if (coEl("coTicketMode")) coEl("coTicketMode").addEventListener("change", ticketEvent);
+    }
+    if (coEl("coTip")) {
+      coEl("coTip").addEventListener("input", function () {
+        coState.tip = coEl("coTip").value;
+        coUpdateTotals();
+      });
     }
     coEl("coExtraServices").addEventListener("change", function (event) {
       var field = event.target.closest("[data-co-include]");
@@ -2878,6 +2891,7 @@
           ticket_discount: coState.ticketDiscount && coState.ticketDiscount.value
             ? { mode: coState.ticketDiscount.mode || "percent", value: String(coState.ticketDiscount.value) }
             : null,
+          tip: coState.tip ? String(coState.tip) : "",
         }),
       })
         .then(function (r) { return r.json(); })

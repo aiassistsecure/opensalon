@@ -73,7 +73,7 @@ class SaleExportTests(TestCase):
         self.assertEqual(records[0], {
             "id": sales[0].pk, "salon_id": self.salon.pk,
             "client_id": self.client.pk, "status": "completed",
-            "discount_amount": "10.00",
+            "discount_amount": "10.00", "tip_amount": "0.00",
             "created_at": sales[0].created_at.isoformat(),
             "completed_at": sales[0].completed_at.isoformat(),
             "voided_at": None, "void_reason": ""})

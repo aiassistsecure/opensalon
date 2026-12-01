@@ -674,6 +674,7 @@ class Command(BaseCommand):
                         s.client.external_id if s.client else None),
                     "status": s.status,
                     "discount_amount": str(s.discount_amount),
+                    "tip_amount": str(s.tip),
                     "created_at": _dt(s.created_at),
                     "completed_at": _dt(s.completed_at),
                     "voided_at": _dt(s.voided_at),
