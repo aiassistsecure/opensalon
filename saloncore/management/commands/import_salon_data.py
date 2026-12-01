@@ -435,7 +435,13 @@ from checkout.models import (
     SaleItem,
 )
 from catalog.models import Product, StockMovement
-from clients.models import Client, ClientNote
+from clients.models import (
+    Client,
+    ClientNote,
+    FormSubmission,
+    FormTemplate,
+    PatchTestRecord,
+)
 from messaging.models import Campaign, CampaignSend, ReminderSend
 from saloncore.dry_run import build_dry_run_reports
 from saloncore.models import (
@@ -467,6 +473,7 @@ SECTIONS = (
     "staff_notifications",
     "packages", "client_packages", "package_redemptions",
     "membership_templates", "client_memberships",
+    "form_templates", "form_submissions", "patch_test_records",
 )
 
 # Sections an older export file may legitimately lack entirely:
@@ -479,7 +486,9 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
                      "campaign_sends", "staff_services",
                      "staff_notifications", "packages",
                      "client_packages", "package_redemptions",
-                     "membership_templates", "client_memberships")
+                     "membership_templates", "client_memberships",
+                     "form_templates", "form_submissions",
+                     "patch_test_records")
 
 # Every key the exporter emits (hence the importer may consume) per
 # section. Any other key in a record is unknown (TF-11).
@@ -518,8 +527,6 @@ KNOWN_KEYS = {
                      "service_external_id", "service_name", "start",
                      "end", "status", "origin", "price_override",
                      "deposit_due_amount", "deposit_state",
-                     "corrective_of_id", "corrective_of_external_id",
-                     "recovery_promise",
                      "created_at", "updated_at", "payload"},
     "appointment_notes": {"id", "appointment_id", "body",
                           "author_name", "created_at"},
@@ -588,6 +595,13 @@ KNOWN_KEYS = {
     "client_memberships": {"id", "client_id", "client_external_id",
                            "template_id", "sale_id", "starts_at",
                            "ends_at", "cancelled"},
+    "form_templates": {"id", "salon_id", "name", "fields", "active",
+                       "created_at", "updated_at"},
+    "form_submissions": {"id", "client_id", "client_external_id",
+                         "template_id", "answers", "submitted_at"},
+    "patch_test_records": {"id", "client_id", "client_external_id",
+                           "performed_on", "result", "expires_on",
+                           "created_at"},
 }
 
 TOP_LEVEL_KEYS = set(SECTIONS) | {"counts"}
@@ -675,6 +689,7 @@ BOOL_FIELDS = {
     "packages": ("active",),
     "membership_templates": ("active",),
     "client_memberships": ("cancelled",),
+    "form_templates": ("active",),
 }
 
 
@@ -774,6 +789,10 @@ _ID_FIELDS = {
     "membership_templates": ("id", "salon_id"),
     "client_memberships": ("id", "client_id", "client_external_id",
                            "template_id", "sale_id"),
+    "form_templates": ("id", "salon_id"),
+    "form_submissions": ("id", "client_id", "client_external_id",
+                         "template_id"),
+    "patch_test_records": ("id", "client_id", "client_external_id"),
 }
 
 # (section, field) -> model whose external_id limit governs it.
@@ -831,6 +850,10 @@ _EXTERNAL_ID_LIMITS = {
     ("package_redemptions", "appointment_external_id"):
         Appointment._meta.get_field("external_id").max_length,
     ("client_memberships", "client_external_id"):
+        Client._meta.get_field("external_id").max_length,
+    ("form_submissions", "client_external_id"):
+        Client._meta.get_field("external_id").max_length,
+    ("patch_test_records", "client_external_id"):
         Client._meta.get_field("external_id").max_length,
 }
 
@@ -1112,6 +1135,11 @@ def _validate(data):
                                  "duration_days", "discount_percent"),
         "client_memberships": ("id", "client_id", "template_id",
                                "starts_at", "ends_at"),
+        "form_templates": ("id", "salon_id", "name"),
+        "form_submissions": ("id", "client_id", "template_id",
+                             "submitted_at"),
+        "patch_test_records": ("id", "client_id", "performed_on",
+                               "result", "expires_on"),
     }
     for section, fields in required.items():
         for row in data[section]:
@@ -1243,15 +1271,6 @@ def _validate(data):
             _check_appt_ref(
                 service_ids, service_ext_ids, row.get("service_id"),
                 row.get("service_external_id"), "service")
-        # corrective_of is nullable like service: any ref present
-        # must resolve to another appointment in the same file.
-        if (row.get("corrective_of_id") is not None
-                or row.get("corrective_of_external_id")):
-            _check_appt_ref(
-                appointment_ids, appointment_ext_ids,
-                row.get("corrective_of_id"),
-                row.get("corrective_of_external_id"),
-                "corrective_of appointment")
         for field in ("start", "end"):
             _checked_datetime(
                 row[field], f"appointments {field} "
@@ -1705,6 +1724,29 @@ def _validate(data):
             _checked_datetime(
                 row[field], f"client_memberships {field} "
                 f"record id {row.get('id')!r}")
+    form_template_ids = {
+        row["id"] for row in data["form_templates"]}
+    for row in data["form_templates"]:
+        _check_ref(salon_ids, row["salon_id"], "salon")
+        if not isinstance(row.get("fields", []), list):
+            raise CommandError(
+                f"Bad form_templates fields: record id "
+                f"{row.get('id')!r} is not a list.")
+    for row in data["form_submissions"]:
+        _check_appt_ref(
+            client_ids, client_ext_ids, row.get("client_id"),
+            row.get("client_external_id"), "client")
+        _check_ref(
+            form_template_ids, row["template_id"], "form_template")
+        _checked_datetime(
+            row["submitted_at"], f"form_submissions submitted_at "
+            f"record id {row.get('id')!r}")
+    for row in data["patch_test_records"]:
+        _check_appt_ref(
+            client_ids, client_ext_ids, row.get("client_id"),
+            row.get("client_external_id"), "client")
+        _checked_date(row["performed_on"], "patch_test_records")
+        _checked_date(row["expires_on"], "patch_test_records")
 
 
 def _ref(mapping, old_id, what):
@@ -2355,9 +2397,7 @@ def _build_slice3_previews(data):
             "end": a.end, "status": a.status, "origin": a.origin,
             "price_override": a.price_override,
             "deposit_due_amount": a.deposit_due_amount,
-            "deposit_state": a.deposit_state,
-            "recovery_promise": a.recovery_promise,
-            "payload": a.payload}
+            "deposit_state": a.deposit_state, "payload": a.payload}
     for i, row in enumerate(data["appointments"]):
         client, staff, service, service_ok, start, end = (
             file_appt_parts(row))
@@ -2375,8 +2415,7 @@ def _build_slice3_previews(data):
                 if row.get("deposit_due_amount") is not None
                 else Decimal("0.00")),
             "deposit_state": row.get(
-                "deposit_state", Appointment.DepositState.NONE),
-            "recovery_promise": row.get("recovery_promise", "")}
+                "deposit_state", Appointment.DepositState.NONE)}
         if "payload" in row:
             defaults["payload"] = row["payload"]
         key = file_appt.get(str(row["id"]))
@@ -3471,7 +3510,6 @@ class Command(BaseCommand):
                 "price_override": appt.price_override,
                 "deposit_due_amount": appt.deposit_due_amount,
                 "deposit_state": appt.deposit_state,
-                "recovery_promise": appt.recovery_promise,
                 "payload": appt.payload}
             if appt.external_id:
                 appt_part.seed(("ext", appt.external_id), appt, state)
@@ -3519,7 +3557,6 @@ class Command(BaseCommand):
                 "deposit_state": row.get(
                     "deposit_state", Appointment.DepositState.NONE
                 ),
-                "recovery_promise": row.get("recovery_promise", ""),
             }
             if "payload" in row:
                 defaults["payload"] = row["payload"]
@@ -3547,23 +3584,6 @@ class Command(BaseCommand):
         _flush_creates(Appointment, appt_part.pending, bulk_ok)
         for obj, raw in restores:
             _restore_created_at(obj, raw)
-        # SR-1 second pass: corrective links point at other
-        # appointments in the same file, so they can only be set
-        # once every appointment exists. External id wins, the
-        # file-local id is the fallback (like other appt refs).
-        appts_by_ext = _by_external(data["appointments"], appointments)
-        for row in data["appointments"]:
-            if (row.get("corrective_of_id") is None
-                    and not row.get("corrective_of_external_id")):
-                continue
-            obj = appointments[row["id"]]
-            target = _resolve_appt_ref(
-                appointments, appts_by_ext, row,
-                "corrective_of_id", "corrective_of_external_id",
-                "corrective_of appointment")
-            if obj.corrective_of_id != target.pk:
-                obj.corrective_of = target
-                obj.save(update_fields=["corrective_of"])
 
         appt_note_part = _Partition()
         for note in AppointmentNote.objects.filter(
@@ -4474,6 +4494,93 @@ class Command(BaseCommand):
                 {}, update=False)
         _flush_creates(
             ClientMembership, membership_part.pending, bulk_ok)
+
+        form_template_part = _Partition()
+        for template in FormTemplate.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            form_template_part.seed(
+                (template.salon_id, template.name), template,
+                {"fields": template.fields, "active": template.active})
+        form_templates = {}
+        total = len(data["form_templates"])
+        for seen, row in enumerate(data["form_templates"], 1):
+            tick(seen, total, "form_templates")
+            salon = _ref(salons, row["salon_id"], "salon")
+            defaults = {
+                "fields": row.get("fields") or [],
+                "active": row["active"],
+            }
+            template, _created = form_template_part.apply(
+                (salon.pk, row["name"]),
+                FormTemplate(salon=salon, name=row["name"], **defaults),
+                defaults)
+            form_templates[row["id"]] = template
+        _flush_creates(
+            FormTemplate, form_template_part.pending, bulk_ok)
+
+        submission_part = _Partition()
+        for sub in FormSubmission.objects.filter(
+                client_id__in=[c.pk for c in clients.values()]):
+            submission_part.seed(
+                (sub.client_id, sub.template_id, sub.submitted_at),
+                sub, {})
+        submission_restores = []
+        total = len(data["form_submissions"])
+        for seen, row in enumerate(data["form_submissions"], 1):
+            tick(seen, total, "form_submissions")
+            submitted_at = _checked_datetime(
+                row["submitted_at"], "form_submissions submitted_at")
+            client = _resolve_appt_ref(
+                clients, clients_by_ext, row,
+                "client_id", "client_external_id", "client")
+            template = _ref(
+                form_templates, row["template_id"], "form_template")
+            sub, created = submission_part.apply(
+                (client.pk, template.pk, submitted_at),
+                FormSubmission(
+                    client=client, template=template,
+                    answers=row.get("answers") or {}),
+                {}, update=False)
+            if created:
+                submission_restores.append((sub, row["submitted_at"]))
+        _flush_creates(
+            FormSubmission, submission_part.pending, bulk_ok)
+        for sub, raw in submission_restores:
+            parsed = _checked_datetime(raw, "FormSubmission submitted_at")
+            if sub.submitted_at != parsed:
+                FormSubmission.objects.filter(pk=sub.pk).update(
+                    submitted_at=parsed)
+                sub.submitted_at = parsed
+
+        patch_part = _Partition()
+        for record in PatchTestRecord.objects.filter(
+                client_id__in=[c.pk for c in clients.values()]):
+            patch_part.seed(
+                (record.client_id, record.performed_on), record,
+                {"result": record.result,
+                 "expires_on": record.expires_on})
+        total = len(data["patch_test_records"])
+        for seen, row in enumerate(data["patch_test_records"], 1):
+            tick(seen, total, "patch_test_records")
+            client = _resolve_appt_ref(
+                clients, clients_by_ext, row,
+                "client_id", "client_external_id", "client")
+            defaults = {
+                "result": row["result"],
+                "expires_on": _checked_date(
+                    row["expires_on"], "patch_test_records"),
+            }
+            patch_part.apply(
+                (client.pk, _checked_date(
+                    row["performed_on"], "patch_test_records")),
+                PatchTestRecord(
+                    client=client,
+                    performed_on=_checked_date(
+                        row["performed_on"], "patch_test_records"),
+                    **defaults),
+                defaults)
+        _flush_creates(
+            PatchTestRecord, patch_part.pending, bulk_ok)
 
         self.stdout.write("IMPORT_SUMMARY " + json.dumps(
             {section: len(data[section]) for section in SECTIONS},

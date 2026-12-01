@@ -194,7 +194,13 @@ from checkout.models import (
     SaleItem,
 )
 from catalog.models import Product, StockMovement
-from clients.models import Client, ClientNote
+from clients.models import (
+    Client,
+    ClientNote,
+    FormSubmission,
+    FormTemplate,
+    PatchTestRecord,
+)
 from messaging.models import Campaign, CampaignSend, ReminderSend
 from saloncore.models import (
     PriceChange,
@@ -386,6 +392,15 @@ class Command(BaseCommand):
         client_memberships = ClientMembership.objects.filter(
             client_id__in=client_ids
         ).select_related("client", "template")
+        form_templates = FormTemplate.objects.filter(
+            salon_id__in=salon_ids)
+        form_template_ids = list(
+            form_templates.values_list("id", flat=True))
+        form_submissions = FormSubmission.objects.filter(
+            template_id__in=form_template_ids
+        ).select_related("client", "template")
+        patch_test_records = PatchTestRecord.objects.filter(
+            client_id__in=client_ids).select_related("client")
 
         data = {
             "salons": [
@@ -542,12 +557,6 @@ class Command(BaseCommand):
                     ),
                     "deposit_due_amount": str(a.deposit_due_amount),
                     "deposit_state": a.deposit_state,
-                    "corrective_of_id": a.corrective_of_id,
-                    "corrective_of_external_id": (
-                        a.corrective_of.external_id
-                        if a.corrective_of else None
-                    ),
-                    "recovery_promise": a.recovery_promise,
                     "created_at": _dt(a.created_at),
                     "updated_at": _dt(a.updated_at),
                     "payload": a.payload,
@@ -810,6 +819,36 @@ class Command(BaseCommand):
                     "cancelled": m.cancelled,
                 }
                 for m in client_memberships
+            ],
+            "form_templates": [
+                {
+                    "id": t.id, "salon_id": t.salon_id, "name": t.name,
+                    "fields": t.fields, "active": t.active,
+                    "created_at": _dt(t.created_at),
+                    "updated_at": _dt(t.updated_at),
+                }
+                for t in form_templates
+            ],
+            "form_submissions": [
+                {
+                    "id": s.id, "client_id": s.client_id,
+                    "client_external_id": s.client.external_id,
+                    "template_id": s.template_id,
+                    "answers": s.answers,
+                    "submitted_at": _dt(s.submitted_at),
+                }
+                for s in form_submissions
+            ],
+            "patch_test_records": [
+                {
+                    "id": r.id, "client_id": r.client_id,
+                    "client_external_id": r.client.external_id,
+                    "performed_on": _dt(r.performed_on),
+                    "result": r.result,
+                    "expires_on": _dt(r.expires_on),
+                    "created_at": _dt(r.created_at),
+                }
+                for r in patch_test_records
             ],
         }
         data["counts"] = {
