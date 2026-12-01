@@ -41,6 +41,19 @@
   </section>
 
   <section class="pos-card">
+    <h2 class="pos-h">Ratings</h2>
+    {% if ratings_average_label %}
+    <div class="ins-big">{{ ratings_average_label }}</div>
+    <p class="ins-note">Average across {{ ratings_count }} rated review{{ ratings_count|pluralize }} — only responses with a recorded rating count; requests still awaiting a response never move the number.</p>
+    {% for r in recent_reviews %}
+    <div class="pos-tender"><span>{{ r.responded_at|date:"M j, g:i A" }} · {{ r.channel_label }}</span><span>{{ r.client }} · {{ r.rating }} / 5{% if r.review_url %} · <a href="{{ r.review_url }}">Read</a>{% endif %}</span></div>
+    {% endfor %}
+    {% else %}
+    <p class="pos-empty">No rated reviews yet. When a client responds to a review request with a rating, the average and the latest reviews land here.</p>
+    {% endif %}
+  </section>
+
+  <section class="pos-card">
     <h2 class="pos-h">The future book</h2>
     <div class="ins-big">{{ future_total_label }}</div>
     <p class="ins-note">{{ future.count }} appointment{{ future.count|pluralize }} ahead, priced live from the price book. Appointments without a price count toward the number, never toward a guessed dollar.</p>
