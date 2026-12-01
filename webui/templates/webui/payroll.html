@@ -1,0 +1,94 @@
+{% extends "webui/base.html" %}
+{% block title %}Payroll{% endblock %}
+{% block body_class %}page-light{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1 class="page-title">Payroll</h1>
+    <p class="page-subtitle">The goal-gated pay run for one period — commission when a stylist's services reach their period goal (daily goal × days worked, capped at 4 days), the hourly rate on paid tracked time when they don't. Never both.</p>
+  </div>
+</section>
+
+{% if salon %}
+<div class="rep-range" role="navigation" aria-label="Payroll period">
+  {% for key, label in presets %}
+  {% if key != "custom" %}
+  <a class="rep-preset{% if preset == key %} active{% endif %}" href="?preset={{ key }}">{{ label }}</a>
+  {% endif %}
+  {% endfor %}
+  <form class="rep-custom" method="get">
+    <input type="hidden" name="preset" value="custom">
+    <input type="date" name="start" value="{{ range_start|date:'Y-m-d' }}" aria-label="Period start">
+    <span class="rep-to">to</span>
+    <input type="date" name="end" value="{{ range_end|date:'Y-m-d' }}" aria-label="Period end">
+    <button type="submit" class="btn-ghost">Apply range</button>
+  </form>
+  <span class="rep-active">{{ range_start|date:"M j, Y" }} — {{ range_end|date:"M j, Y" }}</span>
+  <a class="btn-ghost" href="{% url 'webui:payroll_export_csv' %}?{{ export_query }}">Export CSV</a>
+  <a class="btn-ghost" href="{% url 'webui:payroll_export_pdf' %}?{{ export_query }}">Export PDF</a>
+</div>
+
+{% if rows %}
+<table class="price-table">
+  <thead>
+    <tr>
+      <th>Stylist</th>
+      <th>Days</th>
+      <th>Period goal</th>
+      <th>Services</th>
+      <th>Goal</th>
+      <th>Basis</th>
+      <th>Rate</th>
+      <th>Time paid</th>
+      <th>Pay</th>
+      <th>Flags</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td>{{ row.name }}</td>
+      <td>{{ row.days }}</td>
+      <td>{{ row.goal_label }}</td>
+      <td>{{ row.revenue_label }}</td>
+      <td>{{ row.met_label }}</td>
+      <td>{{ row.basis_label }}</td>
+      <td>{{ row.rate_label }}</td>
+      <td>{{ row.time_label }}</td>
+      <td><b>{{ row.pay_label }}</b></td>
+      <td>{{ row.flags_label }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+  <tfoot>
+    <tr>
+      <td>Totals</td>
+      <td></td>
+      <td></td>
+      <td>{{ total_revenue_label }}</td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td></td>
+      <td><b>{{ total_pay_label }}</b></td>
+      <td></td>
+    </tr>
+  </tfoot>
+</table>
+{% if has_unattributed %}
+<p class="page-msg" role="status">Unattributed service revenue: {{ unattributed_label }} — completed sales no stylist could be credited for. Not included in anyone's pay.</p>
+{% endif %}
+<p class="ins-note">Tips are not in this run yet — OpenSalon doesn't record tips on sales, so no tip figure is shown rather than a wrong one.</p>
+{% else %}
+<div class="empty-card">
+  <h2 class="empty-title">No payroll rows for this period</h2>
+  <p>Nobody has tracked time or service revenue in this range yet. Payroll rows appear as the team clocks in and sales settle.</p>
+</div>
+{% endif %}
+{% else %}
+<div class="empty-card">
+  <h2 class="empty-title">No salon yet</h2>
+  <p>Set up the salon first — payroll reads its team, tracked time, and settled sales.</p>
+</div>
+{% endif %}
+{% endblock %}
