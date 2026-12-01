@@ -1346,7 +1346,12 @@
   }
 
   document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape" && railEl) railEl.classList.remove("open");
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    var checkout = document.getElementById("checkoutModal");
+    if (checkout && !checkout.classList.contains("hidden")) {
+      event.preventDefault();
+      closeCheckout();
+    } else if (railEl) railEl.classList.remove("open");
   });
 
   /* ================= the hot range ================= */
@@ -2674,8 +2679,15 @@
     };
   }
 
+  var submittingAppointments = new Set();
+  var checkoutOpener;
   function openCheckout(apptId) {
     if (!coEl("checkoutModal")) return;
+    if (submittingAppointments.has(apptId)) {
+      showDbNotice("This checkout is still processing.");
+      return;
+    }
+    checkoutOpener = document.activeElement;
     coState = {
       appt: apptId, tender: "cash", products: {}, servicePerformers: {}, additionalAppointments: {},
       lineDiscounts: {}, ticketDiscount: { mode: "percent", value: "" },
@@ -2713,8 +2725,9 @@
   }
 
   function closeCheckout() {
-    if (coState.busy) return;
     coEl("checkoutModal").classList.add("hidden");
+    if (checkoutOpener && checkoutOpener.isConnected) checkoutOpener.focus();
+    if (coState.busy) showDbNotice("Checkout is still processing. You can continue using the daybook.");
     if (coState.settled) {
       coState.settled = false;
       refreshRailData(coState.appt);
@@ -2905,7 +2918,12 @@
       });
       coEl("coErr").classList.add("hidden");
       if (coState.busy || coState.settled) return;
+      var submitted = coState;
+      function isDismissed() {
+        return submitted !== coState || coEl("checkoutModal").classList.contains("hidden");
+      }
       coState.busy = true;
+      submittingAppointments.add(submitted.appt);
       coEl("coComplete").disabled = true;
       var restoreSettledPaint = paintSettledLocally();
       fetch(layout.dataset.checkoutUrl, {
@@ -2931,7 +2949,17 @@
       })
         .then(function (r) { return r.json(); })
         .then(function (data) {
-          coState.busy = false;
+          submitted.busy = false;
+          submittingAppointments.delete(submitted.appt);
+          if (isDismissed()) {
+            if (data.pending || !data.ok) restoreSettledPaint();
+            showDbNotice(data.pending ? "Sale #" + data.sale_id + " awaits GoDaddy payment." :
+              data.ok ? "Sale #" + data.sale_id + " settled · " + data.total_label :
+              data.error || "Checkout failed.");
+            pollPack();
+            if (submitted === coState) refreshRailData(submitted.appt);
+            return;
+          }
           if (data.pending) {
             restoreSettledPaint();
             coState.pending = data;
@@ -2973,9 +3001,15 @@
           }
         })
         .catch(function () {
-          coState.busy = false;
-          coEl("coComplete").disabled = false;
+          submitted.busy = false;
+          submittingAppointments.delete(submitted.appt);
           restoreSettledPaint();
+          if (isDismissed()) {
+            showDbNotice("Checkout response lost. Check the ticket before retrying.");
+            pollPack();
+            return;
+          }
+          coEl("coComplete").disabled = false;
           var err = coEl("coErr");
           err.textContent = "Checkout could not reach the server.";
           err.classList.remove("hidden");
