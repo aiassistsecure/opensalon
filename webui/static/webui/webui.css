@@ -633,25 +633,26 @@ thead th { border-top: 0; color: var(--tx3); font-size: 11px; letter-spacing: .0
 .tab .ic { font-size: 16px; }
 .tab.active { color: #fff; background: linear-gradient(140deg, rgba(47, 123, 255, .4), rgba(99, 102, 241, .25)); }
 
-/* ---------- the day book as an app frame (desktop) ----------
-   The day book is a console, not a document: on desktop it fills
-   the viewport, the grid scrolls inside its pane in both
-   directions under a sticky column-head row, and the intelligence
-   bar is pinned into the first viewport under the book — never
-   buried a page-scroll below it. Other pages keep document flow. */
+/* The book owns its viewport. Desk panels below it scroll with the page. */
+daybook-resizer { display: none; }
 @media (min-width: 761px) {
-  body.page-daybook .main { height: 100dvh; }
-  body.page-daybook .wrap { display: flex; min-height: 0; }
-  .page-daybook .book-layout { flex: 1; min-height: 0; height: 100%; align-items: stretch; }
-  .page-daybook .book-main { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-  .page-daybook .book { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .page-daybook .bookscroll { flex: 1; min-height: 0; overflow: auto; }
+  .page-daybook .bookscroll {
+    max-height: clamp(320px, var(--daybook-height, 72dvh), 1600px);
+    overflow: auto;
+  }
   .page-daybook .colheads {
     position: sticky; top: 0; z-index: 9;
     background: rgba(10, 16, 36, .96);
   }
-  .page-daybook .rail { top: 8px; max-height: calc(100% - 8px); }
-  .page-daybook .intelbar { flex: none; }
+  daybook-resizer:defined {
+    display: grid; place-items: center; height: 24px; cursor: ns-resize;
+    border-top: 1px solid var(--ln2); touch-action: none; user-select: none;
+  }
+  daybook-resizer::after {
+    content: ""; width: 42px; height: 4px; border-radius: 2px; background: #857c6a;
+  }
+  daybook-resizer:hover::after, daybook-resizer:focus-visible::after { background: #4269ae; }
+  daybook-resizer:focus-visible { outline-offset: -3px; }
 }
 
 /* ---------- responsive ---------- */
