@@ -59,6 +59,7 @@
       <div class="notes-k">This appointment</div>
       {% for note in rail.appt_notes %}<div class="note-box"><span class="note-body">{{ note.body }}</span><button type="button" class="note-edit" data-note-edit data-scope="appt" data-note-id="{{ note.id }}" data-appt="{{ rail.id }}">Edit</button></div>{% empty %}<p class="rail-empty">No appointment notes.</p>{% endfor %}
       <button type="button" class="note-add" data-note-add data-scope="appt" data-appt="{{ rail.id }}">+ Add note</button>
+      <button type="button" class="note-add" data-add-quote data-appt="{{ rail.id }}">Record consultation quote</button>
       <div class="notes-k">Client record</div>
       {% for note in rail.client_notes %}<div class="note-box"><span class="note-body">{{ note.body }}</span><button type="button" class="note-edit" data-note-edit data-scope="client" data-note-id="{{ note.id }}" data-appt="{{ rail.id }}">Edit</button></div>{% empty %}<p class="rail-empty">No client record notes.</p>{% endfor %}
       <button type="button" class="note-add" data-note-add data-scope="client" data-appt="{{ rail.id }}">+ Add note</button>
