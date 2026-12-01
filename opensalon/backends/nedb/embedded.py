@@ -575,6 +575,13 @@ class EmbeddedConnection:
     def cursor(self, name=None, **kwargs):
         return EmbeddedCursor(self)
 
+    def request_hydration_checkpoint(self):
+        """Queue a checkpoint on the active store if this wheel supports it."""
+        with _lock:
+            core = _CORES.get(self.db_name)
+        queue = getattr(core, "request_hydration_checkpoint", None)
+        return queue is not None and queue()
+
     def commit(self):
         # Flush is the durability point of the CAS/autocommit
         # contract: a failed flush means the writes are not
