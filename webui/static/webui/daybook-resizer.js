@@ -1,6 +1,14 @@
 /* Each day fragment carries a new handle. Keep the preference on the document
    so a grid swap or a refresh starts at the same height. */
 (() => {
+  function revealWaitlist() {
+    if (location.hash === "#daybook-waitlist") {
+      const panel = document.getElementById("daybook-waitlist");
+      if (panel) panel.open = true;
+    }
+  }
+  revealWaitlist();
+  window.addEventListener("hashchange", revealWaitlist);
   const storageKey = "opensalon.daybook.height";
   const min = 320;
   let preferred;

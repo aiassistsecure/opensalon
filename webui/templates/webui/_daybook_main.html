@@ -91,7 +91,7 @@
 
     <div class="daybook-drawers">
       {% if waitlist_panel %}
-      <details name="desk-panels"><summary>Waitlist ({{ waitlist_panel.rows|length }})</summary>
+      <details name="desk-panels" id="daybook-waitlist"><summary>Waitlist ({{ waitlist_panel.rows|length }})</summary>
         {% include "webui/_waitlist_panel.html" %}
       </details>
       {% endif %}

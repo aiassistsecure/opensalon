@@ -22,7 +22,7 @@ DEFAULT_THEME = {
 }
 
 _ASSET_FILES = ("webui/webui.css", "webui/webui.js", "webui/shadow.js",
-                "webui/daybook-resizer.js", "webui/modifications.js")
+                "webui/daybook-resizer.js", "webui/modifications.js", "webui/home.js")
 _asset_cache = {}
 
 
