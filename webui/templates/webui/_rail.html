@@ -42,6 +42,7 @@
       <div class="drow"><span class="drow-k">Date &amp; Time</span><span class="drow-v">{{ rail.date_label }}<br>{{ rail.time_label }}</span></div>
       <div class="drow"><span class="drow-k">Price</span><span class="drow-v"><button type="button" class="price-edit{% if rail.price_overridden %} overridden{% endif %}" data-price-edit data-appt="{{ rail.id }}" data-price="{{ rail.price }}" title="Edit price{% if rail.price_overridden %} — edited from the book price{% endif %}">{{ rail.price_label|default:"—" }}{% if rail.price_overridden %} <span class="price-dot" aria-hidden="true">•</span>{% endif %}</button></span></div>
       <div class="drow"><span class="drow-k">Status</span><span class="drow-v"><span class="pill pill-{{ rail.status }}">{{ rail.status_label }}</span></span></div>
+      {% if rail.patch_test_flag %}<div class="drow" data-patch-test-flag><span class="drow-k">Patch test</span><span class="drow-v">{{ rail.patch_test_label }} — advisory only, booking is not blocked</span></div>{% endif %}
       <div class="drow"><span class="drow-k">Location</span><span class="drow-v">{{ rail.salon_name }}</span></div>
     </div>
 

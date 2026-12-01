@@ -385,6 +385,11 @@ class Service(StrictConstraints):
     processing_minutes = models.PositiveIntegerField(default=0)
     finishing_minutes = models.PositiveIntegerField(default=0)
     active = models.BooleanField(default=True)
+    # DF-2: this service (e.g. a colour service) needs a current
+    # patch test on the client's record. Advisory only — the desk
+    # is flagged when no unexpired test exists; booking is never
+    # blocked by this flag.
+    requires_patch_test = models.BooleanField(default=False)
     # Whole source record preserved verbatim (TF-10), mirroring
     # bookings.Appointment.payload, catalog Product.payload and
     # clients Client.payload: fields with no mapped column here
