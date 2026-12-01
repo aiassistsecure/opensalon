@@ -92,6 +92,18 @@ class Appointment(StrictConstraints):
         max_length=20, choices=DepositState.choices,
         default=DepositState.NONE,
     )
+    # Service recovery (SR-1): a corrective / redo visit links back
+    # to the original appointment it corrects. SET_NULL so deleting
+    # the original never deletes the corrective visit; the link
+    # simply becomes unrecorded. NULL for ordinary appointments.
+    corrective_of = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="corrective_appointments"
+    )
+    # What the guest was promised for the corrective visit (a free
+    # redo, a specific stylist, a timeline), in the salon's own
+    # words. Blank when nothing was promised / not a recovery visit.
+    recovery_promise = models.TextField(blank=True, default="")
     # Whole source record preserved verbatim (DYOR section 9),
     # so fields with no mapped column here — the source ``price``
     # included — are retained, never dropped on import.
