@@ -7,9 +7,9 @@ each figure is computed from the rows that own the fact —
 
 Attribution rule (the one source of truth for staff revenue)
 -------------------------------------------------------------
-``SaleItem`` carries no staff link and ``Sale`` carries no
-appointment link in the current models, so a sale is attributed
-at *sale level* through its appointment:
+Service lines with a recorded performer contribute their line totals to
+that staff member. Lines without a recorded performer (including sales
+imported before line credits existed) use the existing sale-level rule:
 
 * A sale counts only when it is completed (``Sale.Status``
   completed — open and voided sales never count, as in
@@ -28,13 +28,10 @@ at *sale level* through its appointment:
 * When the sale has no service-linked item (e.g. a retail-only
   sale), it is attributed only when the candidates name exactly
   one distinct staff member; zero or several means unattributed.
-* An attributed sale contributes *all* its items to that staff
-  member: service items to ``service_revenue``, product items
-  to ``retail_revenue`` (retail is the insights name for product
-  sales), and series items to ``series_revenue``. ``sale_count``
-  counts each attributed sale once. A sale with no service-linked
-  item (retail-only or series-only) follows the single-staff
-  rule below.
+* Product and series lines use the sale-level rule. Each staff row counts
+  a shared ticket once, however many lines that stylist performed.
+  Service credit includes line discounts. Ticket-level discounts and tips
+  are independent of this attribution.
 * Anything else — no client, no candidate appointment, a service
   mismatch, or an ambiguous retail-only day — is bucketed as
   unattributed, never guessed.
@@ -182,29 +179,45 @@ def revenue_by_staff(salon, start, end):
     for item in items:
         by_sale.setdefault(item.sale_id, (item.sale, []))[1].append(item)
 
+    needs_fallback = any(
+        sale.client_id is not None and any(
+            item.kind != SaleItem.Kind.SERVICE or item.performed_by_id is None
+            for item in lines
+        ) for sale, lines in by_sale.values()
+    )
     candidates_by_key = (
         _appointment_candidates_by_client_day(
             salon, start_dt, end_dt, tz
         )
-        if by_sale else {}
+        if needs_fallback else {}
     )
 
-    # key: staff pk or None -> [staff, service, retail, series, count]
+    performer_ids = {
+        item.performed_by_id for _, lines in by_sale.values() for item in lines
+        if item.kind == SaleItem.Kind.SERVICE and item.performed_by_id is not None
+    }
+    performers = StaffMember.objects.filter(salon=salon).in_bulk(performer_ids)
     buckets = {}
     for sale, sale_items in by_sale.values():
-        staff = _attribute_staff(
+        fallback = _attribute_staff(
             sale, sale_items, tz=tz, candidates_by_key=candidates_by_key,
         )
-        key = staff.pk if staff is not None else None
-        bucket = buckets.setdefault(key, [staff, ZERO, ZERO, ZERO, 0])
+        participants = set()
         for item in sale_items:
+            staff = fallback
+            if item.kind == SaleItem.Kind.SERVICE and item.performed_by_id is not None:
+                staff = performers.get(item.performed_by_id)
+            key = staff.pk if staff is not None else None
+            bucket = buckets.setdefault(key, [staff, ZERO, ZERO, ZERO, 0])
             if item.kind == SaleItem.Kind.SERVICE:
                 bucket[1] += item.line_total
             elif item.kind == SaleItem.Kind.PRODUCT:
                 bucket[2] += item.line_total
             elif item.kind == SaleItem.Kind.SERIES:
                 bucket[3] += item.line_total
-        bucket[4] += 1
+            if key not in participants:
+                bucket[4] += 1
+                participants.add(key)
 
     rows = []
     for staff, service, retail, series, count in buckets.values():

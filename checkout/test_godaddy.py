@@ -17,6 +17,7 @@ from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+from bookings.models import Appointment
 from catalog.models import Product, StockMovement
 from checkout.cashup import compute_tender_totals
 from checkout.godaddy import (
@@ -27,10 +28,12 @@ from checkout.godaddy import (
     reconcile_godaddy,
     unallocated_transactions,
 )
-from checkout.models import GoDaddyTransaction, Payment, Sale
+from checkout.models import GoDaddyTransaction, Payment, Sale, SaleItem
 from checkout.payments import GoDaddyProvider
 from checkout.sales import add_product_item, add_service_item, create_sale
+from clients.models import Client
 from saloncore.models import Salon
+from team.models import StaffMember
 
 T0 = datetime.datetime(2026, 11, 30, 16, 0, tzinfo=datetime.timezone.utc)
 WINDOW = datetime.timedelta(minutes=30)
@@ -105,6 +108,56 @@ class BeginGoDaddyPaymentTests(GoDaddyTestBase):
 
 
 class ReconcileMatchTests(GoDaddyTestBase):
+    def test_settlement_completes_only_eligible_linked_appointments(self):
+        client = Client.objects.create(salon=self.salon, first_name="Guest")
+        stylist = StaffMember.objects.create(salon=self.salon, display_name="Booked Stylist")
+        substitute = StaffMember.objects.create(salon=self.salon, display_name="Performer")
+        other_salon = Salon.objects.create(name="Other Salon", timezone="UTC")
+        other_stylist = StaffMember.objects.create(salon=other_salon, display_name="Other Stylist")
+
+        def appointment(status=Appointment.Status.BOOKED, staff=stylist):
+            return Appointment.objects.create(
+                client=client, staff_member=staff, service_name="Haircut",
+                start=T0, end=T0 + datetime.timedelta(minutes=45), status=status,
+            )
+
+        booked = appointment()
+        confirmed = appointment(Appointment.Status.CONFIRMED)
+        cancelled = appointment(Appointment.Status.CANCELLED)
+        unrelated = appointment()
+        different_salon = appointment(staff=other_stylist)
+        sale = create_sale(self.salon, client)
+        for linked in (booked, confirmed, cancelled, different_salon):
+            SaleItem.objects.create(
+                sale=sale, kind=SaleItem.Kind.SERVICE, description="Haircut",
+                unit_price=Decimal("25"), appointment=linked, performed_by=substitute,
+            )
+        pending = begin_godaddy_payment(sale)
+        Payment.objects.filter(pk=pending.pk).update(created_at=T0)
+        booked.refresh_from_db()
+        self.assertEqual(booked.status, Appointment.Status.BOOKED)
+
+        report = self.reconcile([
+            charge("exact-lines", "100.00", T0 + datetime.timedelta(minutes=5)),
+        ])
+
+        self.assertEqual(len(report.matched), 1)
+        sale.refresh_from_db()
+        self.assertEqual(sale.status, Sale.Status.COMPLETED)
+        for linked in (booked, confirmed):
+            linked.refresh_from_db()
+            self.assertEqual(linked.status, Appointment.Status.COMPLETED)
+            self.assertEqual(linked.updated_at, sale.completed_at)
+            self.assertEqual(linked.staff_member_id, stylist.pk)
+        cancelled.refresh_from_db()
+        self.assertEqual(cancelled.status, Appointment.Status.CANCELLED)
+        for unaffected in (unrelated, different_salon):
+            unaffected.refresh_from_db()
+            self.assertEqual(unaffected.status, Appointment.Status.BOOKED)
+        self.assertEqual(
+            set(sale.items.values_list("performed_by_id", flat=True)), {substitute.pk},
+        )
+
     def test_exact_amount_in_window_settles_the_ticket(self):
         product = Product.objects.create(
             salon=self.salon, name="Shampoo", price=Decimal("30.00"))

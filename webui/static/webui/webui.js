@@ -1667,6 +1667,9 @@
         if (dataEl) {
           try { payloads = JSON.parse(dataEl.textContent); } catch (e) { /* keep old */ }
         }
+        var staffData = doc.getElementById("checkout-staff");
+        var currentStaffData = document.getElementById("checkout-staff");
+        if (staffData && currentStaffData) currentStaffData.textContent = staffData.textContent;
         if (keepId && payloads[keepId]) {
           renderRail(payloads[keepId]);
           var keep = document.querySelector(
@@ -2080,7 +2083,10 @@
      salon's own terminal as an external tender), and the
      server settles sale + stock + receipt in one law. On
      settle, the book re-reads the truth like after any drain. */
-  var coState = { appt: null, tender: "cash", products: {}, settled: false };
+  var coState = {
+    appt: null, tender: "cash", products: {}, servicePerformers: {}, additionalAppointments: {},
+    settled: false,
+  };
   var coTimer = null;
 
   function coEl(id) { return document.getElementById(id); }
@@ -2089,12 +2095,18 @@
     return "$" + (Math.round(n * 100) / 100).toLocaleString("en-US", { maximumFractionDigits: 2 });
   }
 
+  function coServiceLines(details) {
+    if (!details) return [];
+    return (details.stack || []).concat((details.additional_services || []).filter(function (item) {
+      return coState.additionalAppointments[item.id];
+    }));
+  }
+
   function coTotal() {
-    var d = payloads[coState.appt];
     var total = 0;
-    if (d && d.stack) {
-      d.stack.forEach(function (item) { total += parseFloat(item.price || "0") || 0; });
-    }
+    coServiceLines(payloads[coState.appt]).forEach(function (item) {
+      total += parseFloat(item.price || "0") || 0;
+    });
     Object.keys(coState.products).forEach(function (id) {
       var p = coState.products[id];
       total += p.price * p.qty;
@@ -2104,11 +2116,36 @@
 
   function coRender() {
     var d = payloads[coState.appt];
-    if (!d) return;
+    if (!d) {
+      coEl("coLines").replaceChildren();
+      coEl("coProducts").replaceChildren();
+      coEl("coRelated").classList.add("hidden");
+      coEl("coTotal").textContent = coMoney(0);
+      return;
+    }
     coEl("coClient").textContent = d.client_name + " · " + d.stylist_name;
-    coEl("coLines").innerHTML = (d.stack || []).map(function (item) {
-      return '<div class="co-line"><span>' + esc(item.service) + "</span><b>" +
-        esc(item.price_label) + "</b></div>";
+    var staffData = coEl("checkout-staff");
+    var staff = staffData ? JSON.parse(staffData.textContent) : [];
+    coEl("coLines").innerHTML = coServiceLines(d).map(function (item) {
+      var performer = coState.servicePerformers[item.id] || String(item.staff_id);
+      var options = staff.map(function (member) {
+        return '<option value="' + esc(member.id) + '"' +
+          (String(member.id) === performer ? ' selected' : '') + '>' +
+          esc(member.name) + '</option>';
+      }).join("");
+      return '<div class="co-line co-service-line"><span>' + esc(item.service) +
+        '</span><b>' + esc(item.price_label) + '</b>' +
+        '<label class="co-performer"><span>Performed by</span><select data-co-performer="' +
+        esc(item.id) + '" aria-label="Performed by for ' + esc(item.service) + '">' +
+        options + '</select></label></div>';
+    }).join("");
+    var additional = d.additional_services || [];
+    coEl("coRelated").classList.toggle("hidden", !additional.length);
+    coEl("coExtraServices").innerHTML = additional.map(function (item) {
+      return '<label class="co-extra-service"><input type="checkbox" data-co-include="' +
+        esc(item.id) + '"' + (coState.additionalAppointments[item.id] ? ' checked' : '') +
+        '> <span>' + esc(item.service) + ' · ' + esc(item.staff_name) + ' · ' +
+        esc(item.time_label) + '</span><b>' + esc(item.price_label || "Unpriced") + '</b></label>';
     }).join("");
     /* The receipt's address comes from the client's card,
        every time (founder, 2026-11-02): the row is here from
@@ -2170,7 +2207,7 @@
     var entries = modelDay();
     if (!d || !entries) return function () {};
     var ids = {};
-    (d.stack || []).forEach(function (item) { ids[item.id] = true; });
+    coServiceLines(d).forEach(function (item) { ids[item.id] = true; });
     var painted = [];
     entries.forEach(function (e) {
       if (ids[e.id] && e.status !== "completed") {
@@ -2187,7 +2224,10 @@
 
   function openCheckout(apptId) {
     if (!coEl("checkoutModal")) return;
-    coState = { appt: apptId, tender: "cash", products: {}, settled: false };
+    coState = {
+      appt: apptId, tender: "cash", products: {}, servicePerformers: {}, additionalAppointments: {},
+      settled: false,
+    };
     coEl("coErr").classList.add("hidden");
     coEl("coReceipt").classList.add("hidden");
     var emailRow0 = coEl("coEmailRow");
@@ -2224,6 +2264,23 @@
   if (coEl("checkoutModal")) {
     coEl("coClose").addEventListener("click", closeCheckout);
     coEl("coCancel").addEventListener("click", closeCheckout);
+    coEl("coLines").addEventListener("change", function (event) {
+      var field = event.target.closest("[data-co-performer]");
+      if (field) coState.servicePerformers[field.dataset.coPerformer] = field.value;
+    });
+    coEl("coExtraServices").addEventListener("change", function (event) {
+      var field = event.target.closest("[data-co-include]");
+      if (!field) return;
+      var id = field.dataset.coInclude;
+      if (field.checked) coState.additionalAppointments[id] = true;
+      else {
+        delete coState.additionalAppointments[id];
+        delete coState.servicePerformers[id];
+      }
+      coRender();
+      var checkbox = coEl("coExtraServices").querySelector('[data-co-include="' + id + '"]');
+      if (checkbox) checkbox.focus();
+    });
     /* Gift card: the desk types the guest's code and sees the
        balance before settling — the lookup is read-only, the
        spend itself happens inside the checkout POST, capped
@@ -2335,6 +2392,8 @@
           appointment_id: coState.appt,
           method: coState.tender,
           products: products,
+          service_performers: coState.servicePerformers,
+          additional_appointment_ids: Object.keys(coState.additionalAppointments),
           gift_card_code: gcInput ? gcInput.value.trim() : "",
         }),
       })

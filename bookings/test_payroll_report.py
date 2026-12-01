@@ -95,6 +95,23 @@ class PayrollReportTests(TestCase):
         self.assertEqual(r.commission_rate, Decimal("0.4300"))
         self.assertEqual(r.fallback_hourly_rate, Decimal("15.00"))
 
+    def test_shared_ticket_counts_toward_each_performers_own_goal(self):
+        second = StaffMember.objects.create(salon=self.salon, display_name="Second")
+        for staff in (self.dawn, second):
+            self._session(staff, MON)
+        sale = self._sale(self.dawn, MON, "300.00")
+        SaleItem.objects.create(
+            sale=sale, kind=SaleItem.Kind.SERVICE, performed_by=second,
+            unit_price=Decimal("65.00"), service=self.cut,
+        )
+        report = payroll_report(self.salon, MON, SUN)
+        dawn, other = self._row(report, self.dawn), self._row(report, second)
+        self.assertEqual(report.total_service_revenue, Decimal("365.00"))
+        self.assertEqual((dawn.service_revenue, dawn.basis),
+                         (Decimal("300.00"), "commission"))
+        self.assertEqual((other.service_revenue, other.basis),
+                         (Decimal("65.00"), "hourly"))
+
     def test_goal_missed_by_one_dollar_pays_hourly(self):
         self._week(self.dawn)
         self._sale(self.dawn, day(2), "1199.00")

@@ -1511,6 +1511,96 @@ class ImportSalonDataSalesTests(TestCase):
         # Provider identifier did not travel.
         self.assertEqual(pay.provider_reference, "")
 
+    def test_performer_credit_survives_round_trip_for_identical_line_descriptions(self):
+        line = SaleItem.objects.get(kind=SaleItem.Kind.SERVICE)
+        for name, external in (("Rae", "staff-rae"), ("Ari", "")):
+            member = StaffMember.objects.create(
+                salon=self.salon, display_name=name, external_id=external)
+            start = datetime(2026, 11, 30, 14, tzinfo=dt_timezone.utc)
+            visit = Appointment.objects.create(
+                client=self.client, staff_member=member, service=self.service,
+                start=start, end=start + timedelta(hours=1),
+                external_id="visit-rae" if external else "")
+            SaleItem.objects.create(
+                appointment=visit, sale=self.sale, kind=line.kind, service=line.service,
+                description=line.description, performed_by=member,
+                unit_price=line.unit_price)
+        path, data = self.export_data()
+        # A portable external id survives renumbering. The other staff member
+        # has no external id, so their file-local reference must work too.
+        credited = next(row for row in data["sale_items"]
+                        if row["performed_by_external_id"] == "staff-rae")
+        credited["performed_by_id"] = 999999
+        credited["appointment_id"] = 999999
+        for row in data["sale_items"]:
+            if row["performed_by_id"] is None:
+                del row["performed_by_id"], row["performed_by_external_id"]
+                del row["appointment_id"], row["appointment_external_id"]
+        self.write_data(path, data)
+        Salon.objects.all().delete()
+        self.run_import(path)
+        self.run_import(path)
+        names = list(SaleItem.objects.filter(kind=line.kind).values_list(
+            "performed_by__display_name", flat=True))
+        self.assertCountEqual(names, [None, "Rae", "Ari"])
+        for item in SaleItem.objects.exclude(performed_by=None):
+            self.assertEqual(item.appointment.staff_member_id, item.performed_by_id)
+        out = io.StringIO()
+        call_command("import_salon_data", path, dry_run=True, stdout=out)
+        preview = json.loads(out.getvalue())["sale_items"]["import_preview"]
+        self.assertEqual(preview["would_unchanged"], 4)
+
+    def test_legacy_and_credited_exports_update_the_same_existing_charge(self):
+        line = SaleItem.objects.get(kind=SaleItem.Kind.SERVICE)
+        member = StaffMember.objects.create(salon=self.salon, display_name="Rae")
+        path, legacy = self.export_data()
+        for row in legacy["sale_items"]:
+            for field in ("performed_by_id", "performed_by_external_id",
+                          "appointment_id", "appointment_external_id"):
+                del row[field]
+        line.performed_by = member
+        line.save()
+        self.write_data(path, legacy)
+        self.run_import(path)
+        line.refresh_from_db()
+        self.assertEqual(line.performed_by_id, member.pk)
+        path, _ = self.export_data()
+        line.performed_by = None
+        line.save()
+        out = io.StringIO()
+        call_command("import_salon_data", path, dry_run=True, stdout=out)
+        self.assertEqual(json.loads(out.getvalue())["sale_items"]["import_preview"]["would_update"], 1)
+        self.run_import(path)
+        line.refresh_from_db()
+        self.assertEqual(line.performed_by_id, member.pk)
+        self.assertEqual(line.sale.items.count(), 2)
+
+    def test_appointment_from_another_client_rejected_before_writes(self):
+        other = Client.objects.create(salon=self.salon, first_name="Other", last_name="Guest")
+        member = StaffMember.objects.create(salon=self.salon, display_name="Rae")
+        start = datetime(2026, 11, 30, 14, tzinfo=dt_timezone.utc)
+        visit = Appointment.objects.create(
+            client=other, staff_member=member, service=self.service,
+            start=start, end=start + timedelta(hours=1))
+        path, data = self.export_data()
+        data["sale_items"][0]["appointment_id"] = visit.pk
+        self.write_data(path, data)
+        Salon.objects.all().delete()
+        with self.assertRaisesMessage(CommandError, "client and salon"):
+            self.run_import(path)
+        self.assertFalse(Salon.objects.exists())
+
+    def test_performer_from_another_salon_rejected_before_writes(self):
+        other = Salon.objects.create(name="Other")
+        member = StaffMember.objects.create(salon=other, display_name="Rae")
+        path, data = self.export_data()
+        data["sale_items"][0]["performed_by_id"] = member.pk
+        self.write_data(path, data)
+        Salon.objects.all().delete()
+        with self.assertRaisesMessage(CommandError, "performed_by"):
+            self.run_import(path)
+        self.assertFalse(Salon.objects.exists())
+
     def test_reimport_sales_is_idempotent(self):
         path, _ = self.export_data()
         Salon.objects.all().delete()

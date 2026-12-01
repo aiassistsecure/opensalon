@@ -353,7 +353,8 @@ class Command(BaseCommand):
             salon_id__in=salon_ids).select_related("client")
         sale_ids = list(sales.values_list("id", flat=True))
         sale_items = SaleItem.objects.filter(
-            sale_id__in=sale_ids).select_related("service", "product")
+            sale_id__in=sale_ids).prefetch_related(
+                "service", "product", "performed_by", "appointment")
         sale_payments = Payment.objects.filter(sale_id__in=sale_ids)
         refunds = Refund.objects.filter(sale_id__in=sale_ids)
         attendance_records = AttendanceRecord.objects.filter(
@@ -601,6 +602,12 @@ class Command(BaseCommand):
                     "quantity": i.quantity,
                     "unit_price": str(i.unit_price),
                     "discount_amount": str(i.discount_amount),
+                    "appointment_id": i.appointment_id,
+                    "appointment_external_id": (
+                        i.appointment.external_id if i.appointment_id else None),
+                    "performed_by_id": i.performed_by_id,
+                    "performed_by_external_id": (
+                        i.performed_by.external_id if i.performed_by_id else None),
                 }
                 for i in sale_items
             ],
