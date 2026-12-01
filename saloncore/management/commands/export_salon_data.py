@@ -360,7 +360,8 @@ class Command(BaseCommand):
         ).select_related("staff_member")
         appointments = Appointment.objects.filter(
             client_id__in=client_ids
-        ).select_related("client", "staff_member", "service")
+        ).select_related("client", "staff_member", "service",
+                         "corrective_of")
         appointment_ids = list(appointments.values_list("id", flat=True))
         appointment_notes = AppointmentNote.objects.filter(
             appointment_id__in=appointment_ids
@@ -593,6 +594,12 @@ class Command(BaseCommand):
                     ),
                     "deposit_due_amount": str(a.deposit_due_amount),
                     "deposit_state": a.deposit_state,
+                    "corrective_of_id": a.corrective_of_id,
+                    "corrective_of_external_id": (
+                        a.corrective_of.external_id
+                        if a.corrective_of_id else None
+                    ),
+                    "recovery_promise": a.recovery_promise,
                     "created_at": _dt(a.created_at),
                     "updated_at": _dt(a.updated_at),
                     "payload": a.payload,

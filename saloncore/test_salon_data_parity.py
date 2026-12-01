@@ -40,16 +40,29 @@ Documented one-sided keys, by design:
   surface that carries ``provider_reference`` verbatim; the
   bundle deliberately NEVER does (provider-agnostic founding
   rule) -- pinned by its own test below.
+- Bundle-only service ``requires_patch_test``: the bundle is
+  the restore format and carries the patch-test flag (DF-2);
+  the standalone price-book export does not render it.
+- Bundle-only appointment ``corrective_of_external_id``: the
+  SR-1 corrective link's external-id companion to the mapped
+  ``corrective_of_id`` / ``recovery_promise`` fields, like the
+  other bundle ``*_external_id`` link columns above.
 
-Every bundle section now has a standalone per-record
-counterpart: ``campaign_sends`` is pinned against messaging's
-per-record verbatim export (``campaign_send_detail``,
-fieldnames ``id``, ``salon_id``, ``campaign_id``,
-``client_id``, ``channel``, ``status``, ``sent_at``,
-``detail``), with ``salon_id`` declared as a standalone-only
-scoping column. ``services`` and ``service_prices`` share
-one standalone surface: the joined price-book export (one
-row per service+price pair).
+Sections with NO standalone per-record counterpart are listed
+in ``NO_STANDALONE`` below, each with its reason; they are
+still counted, and a test below pins that a seeded record for
+each one really lands in the bundle. ``campaign_sends`` is
+pinned against messaging's per-record verbatim export
+(``campaign_send_detail``, fieldnames ``id``, ``salon_id``,
+``campaign_id``, ``client_id``, ``channel``, ``status``,
+``sent_at``, ``detail``), with ``salon_id`` declared as a
+standalone-only scoping column. ``services`` and
+``service_prices`` share one standalone surface: the joined
+price-book export (one row per service+price pair).
+
+Deliberate exclusion: bookings' signed-link tokens (SSR-1)
+are single-use secrets, not salon-entered data -- they have
+no bundle section at all and must never be exported.
 
 Synthetic records only -- no real salon/client data.
 """
@@ -64,7 +77,12 @@ from django.test import TestCase
 
 from bookings.export import export_appointments
 from bookings.breaks_export import export_breaks
-from bookings.models import Appointment, AppointmentNote, Break
+from bookings.models import (
+    Appointment,
+    AppointmentNote,
+    Break,
+    StandingSeries,
+)
 from bookings.note_export import export_appointment_notes
 from catalog.export import export_products
 from catalog.models import Product, StockMovement
@@ -96,7 +114,13 @@ from checkout.refund_export import export_refunds
 from checkout.sale_export import export_sales
 from checkout.sale_item_export import export_sale_items
 from clients.export import export_client
-from clients.models import Client, ClientNote
+from clients.models import (
+    Client,
+    ClientNote,
+    FormSubmission,
+    FormTemplate,
+    PatchTestRecord,
+)
 from clients.note_export import export_notes
 from messaging.campaign_export import export_campaigns
 from messaging.campaign_send_detail import (
@@ -106,10 +130,12 @@ from messaging.models import Campaign, CampaignSend, ReminderSend
 from messaging.send_export import export_sends
 from saloncore.models import (
     PriceChange,
+    Resource,
     Salon,
     Service,
     ServiceCategory,
     ServicePrice,
+    ServiceResourceRequirement,
     StaffLevel,
 )
 from saloncore.price_book_export import export_price_book
@@ -138,9 +164,23 @@ UTC = dt_timezone.utc
 WIDE = (date(2020, 1, 1), date(2030, 1, 1))
 YEAR_2026 = (date(2026, 1, 1), date(2026, 12, 31))
 
-#: Bundle sections with no standalone per-record counterpart.
-#: Empty: every section is now wired to a standalone export.
-NO_STANDALONE = set()
+#: Bundle sections with no standalone per-record counterpart,
+#: each listed with why: these sections were added by RES-1
+#: (resources, service_resource_requirements), DF-1
+#: (form_templates, form_submissions, patch_test_records) and
+#: SA-1 (standing_series); no standalone verbatim export exists
+#: for any of them yet, so there is no second surface to pin
+#: against. They are accounted for here -- counted, and seeded
+#: records are asserted present in the bundle below -- rather
+#: than silently unaccounted.
+NO_STANDALONE = {
+    "resources",
+    "service_resource_requirements",
+    "form_templates",
+    "form_submissions",
+    "patch_test_records",
+    "standing_series",
+}
 
 
 def _norm(value):
@@ -171,7 +211,8 @@ class SalonDataParityTests(TestCase):
             category=self.category, name="Single Process",
             external_id="svc-1", description="Root color",
             service_minutes=45, processing_minutes=30,
-            finishing_minutes=15, payload={"legacy": {"id": 3}})
+            finishing_minutes=15, requires_patch_test=True,
+            payload={"legacy": {"id": 3}})
         self.level = StaffLevel.objects.create(
             salon=self.salon, name="Level 6", sort_order=6)
         self.price = ServicePrice.objects.create(
@@ -303,6 +344,34 @@ class SalonDataParityTests(TestCase):
             sale=self.sale,
             starts_at=datetime(2026, 10, 3, 9, 0, tzinfo=UTC),
             ends_at=datetime(2027, 1, 1, 9, 0, tzinfo=UTC))
+        # One seeded record per NO_STANDALONE section, so those
+        # sections' bundle rows are verified present, not assumed.
+        self.resource = Resource.objects.create(
+            salon=self.salon, name="Chair 1", kind=Resource.Kind.CHAIR,
+            capacity=1)
+        self.requirement = ServiceResourceRequirement.objects.create(
+            service=self.service, resource=self.resource, quantity=1)
+        self.form_template = FormTemplate.objects.create(
+            salon=self.salon, name="Consultation Form", fields=[])
+        self.form_submission = FormSubmission.objects.create(
+            client=self.client, template=self.form_template,
+            answers={"allergies": "none"})
+        self.patch_test = PatchTestRecord.objects.create(
+            client=self.client, performed_on=date(2026, 10, 1),
+            result="negative", expires_on=date(2027, 10, 1))
+        self.series = StandingSeries.objects.create(
+            client=self.client, staff_member=self.staff,
+            service=self.service,
+            cadence=StandingSeries.Cadence.WEEKLY, weekday=0,
+            start_time=time(9, 0), start_date=date(2026, 11, 2))
+        self.no_standalone_records = {
+            "resources": self.resource,
+            "service_resource_requirements": self.requirement,
+            "form_templates": self.form_template,
+            "form_submissions": self.form_submission,
+            "patch_test_records": self.patch_test,
+            "standing_series": self.series,
+        }
         self.data = self.run_bundle()
 
     def run_bundle(self):
@@ -367,7 +436,8 @@ class SalonDataParityTests(TestCase):
               "processing_minutes": "processing_minutes",
               "finishing_minutes": "finishing_minutes",
               "active": "service_active", "payload": "payload"},
-             (), ("salon_id", "category_name", "staff_level_id", "staff_level_name",
+             ("requires_patch_test",),
+             ("salon_id", "category_name", "staff_level_id", "staff_level_name",
                   "service_price_id", "amount", "is_from", "price_active", "total_minutes",
                   "price_apply_minutes", "price_processing_minutes",
                   "price_finishing_minutes")),
@@ -421,9 +491,11 @@ class SalonDataParityTests(TestCase):
              ident("id", "external_id", "client_id", "staff_member_id",
                    "service_id", "service_name", "start", "end",
                    "status", "origin", "price_override",
-                   "deposit_due_amount", "deposit_state", "created_at",
-                   "updated_at", "payload"),
-             ("client_external_id", "staff_member_external_id", "service_external_id"),
+                   "deposit_due_amount", "deposit_state",
+                   "corrective_of_id", "recovery_promise",
+                   "created_at", "updated_at", "payload"),
+             ("client_external_id", "staff_member_external_id", "service_external_id",
+              "corrective_of_external_id"),
              ("price", "service_name_snapshot")),
             ("appointment_notes", self.appt_note,
              export_appointment_notes(s), "note_id",
@@ -531,7 +603,7 @@ class SalonDataParityTests(TestCase):
 
     def test_every_bundle_section_is_accounted_for(self):
         sections = set(self.data) - {"counts"}
-        self.assertEqual(len(sections), 33)
+        self.assertEqual(len(sections), 39)
         covered = {spec[0] for spec in self.specs()}
         self.assertEqual(sections, covered | NO_STANDALONE)
         for section in sections:
@@ -576,9 +648,22 @@ class SalonDataParityTests(TestCase):
         bundle = self.data["sale_payments"][0]
         self.assertNotIn("provider_reference", bundle)
 
-    def test_no_standalone_set_is_empty(self):
-        # campaign_sends was the last blind spot: it now has a
-        # per-record standalone counterpart
-        # (campaign_send_detail) and is wired into specs() above,
-        # so no bundle section is excluded from parity checks.
-        self.assertEqual(NO_STANDALONE, set())
+    def test_no_standalone_set_is_exactly_the_documented_exclusions(self):
+        # The exclusion list is pinned exactly: a section may
+        # only join NO_STANDALONE by being named here, and a
+        # section that gains a standalone export must leave the
+        # list and join specs() instead.
+        self.assertEqual(NO_STANDALONE, {
+            "resources", "service_resource_requirements",
+            "form_templates", "form_submissions",
+            "patch_test_records", "standing_series"})
+
+    def test_no_standalone_sections_export_their_seeded_records(self):
+        # Excluded from field parity, not from the bundle: each
+        # NO_STANDALONE section must actually carry its record.
+        self.assertEqual(
+            set(self.no_standalone_records), NO_STANDALONE)
+        for section, obj in self.no_standalone_records.items():
+            with self.subTest(section=section):
+                ids = [r["id"] for r in self.data[section]]
+                self.assertIn(obj.pk, ids)
