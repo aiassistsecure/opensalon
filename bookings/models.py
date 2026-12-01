@@ -140,6 +140,62 @@ class Appointment(StrictConstraints):
         return f"{self.client} — {name or 'Unknown service'} at {self.start}"
 
 
+class SignedLinkToken(models.Model):
+    """A single-use signed-link token for ONE appointment (SSR-1).
+
+    Backs the guest-facing reschedule/cancel links SSR-2 will
+    render: the raw token travels in the link, and only its
+    SHA-256 hash is stored here — a database leak never yields a
+    usable link. Each token is bound to exactly one appointment
+    and one purpose (``scope``: reschedule OR cancel), expires,
+    and can be consumed at most once or revoked by the desk.
+
+    This is system/security state, not salon-entered data: it is
+    deliberately NOT part of the salon_data export (precedent:
+    SYNC-3 SyncStatus). Exporting live credential hashes would be
+    a security hole, and a consumed/expired token has no meaning
+    in another salon's book.
+    """
+
+    class Scope(models.TextChoices):
+        RESCHEDULE = "reschedule", "Reschedule"
+        CANCEL = "cancel", "Cancel"
+
+    appointment = models.ForeignKey(
+        Appointment, on_delete=models.CASCADE,
+        related_name="signed_link_tokens"
+    )
+    scope = models.CharField(max_length=20, choices=Scope.choices)
+    # SHA-256 hex digest of the raw token. The raw token itself is
+    # never stored, logged, or recoverable from this row.
+    token_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["appointment", "scope"]),
+        ]
+
+    def __str__(self):
+        return f"{self.get_scope_display()} token for appointment {self.appointment_id}"
+
+    @property
+    def is_expired(self):
+        from django.utils import timezone
+        return timezone.now() >= self.expires_at
+
+    @property
+    def is_usable(self):
+        return (
+            self.used_at is None and self.revoked_at is None
+            and not self.is_expired
+        )
+
+
 class Break(StrictConstraints):
     """Time a stylist is blocked off inside the day: a lunch, a
     breather, a school run. Not an appointment — no client, no
