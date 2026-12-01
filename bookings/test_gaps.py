@@ -1,9 +1,11 @@
 import datetime
 from decimal import Decimal
 
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
-from bookings.gaps import detect_gaps, find_gaps
+from bookings.gaps import detect_gaps, find_gaps, gaps_for_days
 from bookings.models import Appointment, Break
 from clients.models import Client
 from saloncore.models import (
@@ -40,6 +42,28 @@ class FindGapsTests(TestCase):
         return RosterPattern.objects.create(
             staff_member=self.staff, weekday=0,
             start_time=datetime.time(*start), end_time=datetime.time(*end))
+
+    def test_query_count_is_independent_of_rostered_staff(self):
+        self._pattern()
+        days = [MON, MON + datetime.timedelta(days=1)]
+        with CaptureQueriesContext(connection) as baseline:
+            gaps_for_days(self.salon, [self.staff], days)
+        members = [self.staff]
+        for i in range(5):
+            member = StaffMember.objects.create(salon=self.salon, display_name=f"Stylist {i}")
+            RosterPattern.objects.create(staff_member=member, weekday=0,
+                                        start_time=datetime.time(9), end_time=datetime.time(17))
+            members.append(member)
+        with self.assertNumQueries(len(baseline)):
+            result = gaps_for_days(self.salon, members, days)
+        self.assertEqual(len(result), 6)
+
+    def test_service_projection_before_processing_time_migration(self):
+        for stored, expected in ((None, 0), (15, 15)):
+            service = Service.from_db("default", ["id", "apply_minutes"], [1, stored])
+            self.assertEqual(service.apply_minutes, expected)
+        partial = Service.from_db("default", ["id"], [1])
+        self.assertIn("apply_minutes", partial.get_deferred_fields())
 
     def test_empty_day_is_one_full_window_gap(self):
         self._pattern()

@@ -426,12 +426,18 @@
   var pendingReselect = null;
 
   function refreshDay(keepId) {
-    pendingReselect = keepId || null;
     if (!currentDate || !fragmentBase) { window.location.reload(); return; }
-    delete hotCache[currentDate];
-    fetchFragment(currentDate).then(function () {
-      swapTo(currentDate, false);
-    }).catch(function () { window.location.reload(); });
+    var date = currentDate;
+    var originalLayout = layoutEl;
+    delete hotCache[date];
+    if (navigationDate) return;
+    fetchFragment(date).then(function () {
+      if (layoutEl !== originalLayout || navigationDate) return;
+      pendingReselect = keepId || null;
+      swapTo(date, false);
+    }).catch(function () {
+      if (layoutEl === originalLayout && !navigationDate) window.location.reload();
+    });
   }
 
   function postStatus(apptId, status) {
@@ -1142,12 +1148,16 @@
   var layoutEl = document.querySelector(".book-layout");
   var filtersActive = /[?&](cat|status)=[^&]/.test(window.location.search);
   var hotCache = {};
-  var currentDate = null;
+  var currentDate = layoutEl ? layoutEl.dataset.date : null;
   var fragmentBase = null;
+  var navigationDate = null;
+  var navigationTicket = 0;
+  var navigationAbort = null;
 
-  function fetchFragment(iso) {
+  function fetchFragment(iso, signal) {
     return fetch(fragmentBase + "?date=" + iso, {
       headers: { "X-Requested-With": "XMLHttpRequest" },
+      signal: signal,
     }).then(function (r) {
       if (!r.ok) throw new Error("fragment " + r.status);
       return r.text();
@@ -1174,6 +1184,7 @@
     wrap.innerHTML = html;
     var fresh = wrap.querySelector(".book-layout");
     if (!fresh) { window.location.href = "?date=" + iso; return; }
+    if (currentDate !== iso && packAbort) packAbort.abort();
     fresh.classList.add("synced");
     layoutEl.replaceWith(fresh);
     layoutEl = fresh;
@@ -1190,31 +1201,46 @@
   }
 
   function goTo(iso, push) {
+    if (iso === navigationDate) return;
+    var ticket = ++navigationTicket;
+    if (navigationAbort) navigationAbort.abort();
+    navigationAbort = null;
+    navigationDate = null;
+    if (iso === currentDate) return;
     if (hotCache[iso]) { swapTo(iso, push); return; }
-    fetchFragment(iso).then(function () { swapTo(iso, push); }).catch(function () {
+    navigationDate = iso;
+    navigationAbort = new AbortController();
+    fetchFragment(iso, navigationAbort.signal).then(function () {
+      if (ticket !== navigationTicket) return;
+      navigationAbort = null;
+      navigationDate = null;
+      swapTo(iso, push);
+    }).catch(function () {
+      if (ticket !== navigationTicket) return;
+      navigationAbort = null;
+      navigationDate = null;
       window.location.href = "?date=" + iso;
     });
   }
 
   if (layoutEl && layoutEl.dataset.date && layoutEl.dataset.fragment && !filtersActive) {
-    currentDate = layoutEl.dataset.date;
     fragmentBase = layoutEl.dataset.fragment;
     hotCache[currentDate] = layoutEl.outerHTML;
     history.replaceState({ date: currentDate }, "", window.location.href);
 
     document.addEventListener("click", function (event) {
       var a = event.target.closest('a[href*="?date="]');
-      if (!a) return;
+      if (!a || !layoutEl.contains(a)) return;
       var m = /date=(\d{4}-\d{2}-\d{2})/.exec(a.getAttribute("href") || "");
       if (!m) return;
       event.preventDefault();
-      if (m[1] !== currentDate) goTo(m[1], true);
+      goTo(m[1], true);
     });
 
     window.addEventListener("popstate", function () {
       var m = /date=(\d{4}-\d{2}-\d{2})/.exec(window.location.search);
       var iso = m ? m[1] : currentDate;
-      if (iso && iso !== currentDate) goTo(iso, false);
+      if (iso) goTo(iso, false);
     });
 
   }
@@ -1743,13 +1769,21 @@
 
   /* Rail data without a page rebuild: the fragment is fetched
      only for its rail payloads; the grid never sees it. */
+  var railRequest = 0;
   function refreshRailData(keepId) {
     if (!layoutEl) return;
-    fetch(layoutEl.dataset.fragment + "?date=" + encodeURIComponent(currentDate), {
+    var requestedLayout = layoutEl;
+    var focused = railEl && railEl.getAttribute("data-current");
+    var request = ++railRequest;
+    fetch(layoutEl.dataset.fragment + "?date=" + encodeURIComponent(requestedLayout.dataset.date), {
       headers: { "X-Requested-With": "fetch" },
     })
-      .then(function (r) { return r.text(); })
+      .then(function (r) {
+        if (!r.ok) throw new Error("Could not refresh appointment details.");
+        return r.text();
+      })
       .then(function (html) {
+        if (layoutEl !== requestedLayout || request !== railRequest) return;
         var doc = new DOMParser().parseFromString(html, "text/html");
         var dataEl = doc.getElementById("rail-data");
         if (dataEl) {
@@ -1758,7 +1792,7 @@
         var staffData = doc.getElementById("checkout-staff");
         var currentStaffData = document.getElementById("checkout-staff");
         if (staffData && currentStaffData) currentStaffData.textContent = staffData.textContent;
-        if (keepId && payloads[keepId]) {
+        if (keepId && payloads[keepId] && railEl && railEl.getAttribute("data-current") === focused) {
           renderRail(payloads[keepId]);
           var keep = document.querySelector(
             '.appt-block[data-appt="' + keepId + '"]'
@@ -2153,6 +2187,7 @@
      hand: the hand outranks the mirror. */
   var packVersion = null;
   var pollBusy = false;
+  var packAbort = null;
   document.addEventListener("os:recovered", function (event) {
     /* The durable queue brought plays back from a closed tab;
        say so where the desk can see it, next to the journal's
@@ -2706,8 +2741,11 @@
 
   function pollPack() {
     if (pollBusy || document.hidden) return;
+    if (navigationDate) return;
     if (document.querySelector(".appt-block.dragging")) return;
     pollBusy = true;
+    var controller = new AbortController();
+    packAbort = controller;
     var requestedDate = currentDate;
     /* A switched day needs a fresh anchor even when the week's
        version stands — the anchor extras describe one day only. */
@@ -2716,10 +2754,10 @@
       (packVersion && !staleAnchor
         ? "&stamp=" + encodeURIComponent(packVersion)
         : "");
-    fetch(url)
+    fetch(url, { signal: controller.signal })
       .then(function (r) { return r.json(); })
       .then(function (data) {
-        if (requestedDate !== currentDate || !data.version) return;
+        if (controller.signal.aborted || requestedDate !== currentDate || !data.version) return;
         var initial = packVersion === null;
         var moved = data.changed && data.version !== packVersion;
         if (!data.days) return;
@@ -2747,14 +2785,15 @@
           prevEntries, (model.days && model.days[requestedDate]) || []
         );
         if (!initial && !moved && !staleAnchor) return;
-        if (!syncFromModel() && !initial) {
+        if (!syncFromModel() && !initial && !filtersActive) {
           refreshDay(railEl ? railEl.getAttribute("data-current") : null);
         }
       })
       .catch(function () {})
       .finally(function () {
         pollBusy = false;
-        if (requestedDate !== currentDate) pollPack();
+        packAbort = null;
+        if (controller.signal.aborted || requestedDate !== currentDate) pollPack();
       });
   }
   /* Live floor polling runs only while the tab is visible:

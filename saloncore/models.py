@@ -410,6 +410,15 @@ class Service(StrictConstraints):
             )
         ]
 
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        # Native stores created before PT-1 have no apply_minutes key.
+        # Their SQL projection returns NULL for this non-null, zero-default field.
+        instance = super().from_db(db, field_names, values)
+        if "apply_minutes" in field_names and instance.apply_minutes is None:
+            instance.apply_minutes = 0
+        return instance
+
     def __str__(self):
         return self.name
 

@@ -65,7 +65,7 @@ class ChainLawModelTests(TestCase):
         segment = js[start:start + 4000]
         self.assertLess(
             segment.index("storePending"),
-            segment.index("buildModel(data, currentDate)"),
+            segment.index("buildModel(data, requestedDate)"),
             "the pending guard must stand before buildModel, or an "
             "adoption can overwrite undrained plays in the store",
         )
