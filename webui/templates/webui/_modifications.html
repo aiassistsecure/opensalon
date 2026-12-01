@@ -1,0 +1,27 @@
+<aside id="move-tray" hidden aria-label="Move appointment">
+  <span id="move-label"></span>
+  <label>Destination <input type="date" id="move-date"></label>
+  <button type="button" class="btn-ghost" id="move-discard">Discard move</button>
+</aside>
+<dialog id="modify-dialog" class="book-card" data-url="{% url 'webui:appointment_modifications' %}" aria-labelledby="modify-title">
+  <h2 id="modify-title">Modifications</h2>
+  <p id="modify-summary"></p>
+  <div id="modify-menu">
+    <button type="button" class="btn-ghost" data-choice="edit">Edit appointment</button>
+    <button type="button" class="btn-ghost" data-choice="move">Move to another date</button>
+    <button type="button" class="btn-ghost" data-choice="cancel">Cancel appointment</button>
+  </div>
+  <form id="modify-form" hidden>
+    <div id="modify-fields" class="book-grid book-field">
+      <label>Date<input required type="date" name="date"></label>
+      <label>Start time<input required type="time" name="time"></label>
+      <label>Stylist<select name="staff"></select></label>
+      <label>Service<select name="service"></select></label>
+      <label>Duration (minutes)<input required type="number" min="1" max="1440" name="minutes"></label>
+    </div>
+    <label id="modify-overlap" hidden><input type="checkbox" name="allow_overlap" value="1"> Allow this overlap</label>
+    <button class="btn-primary" id="modify-save"></button>
+  </form>
+  <p id="modify-error" role="alert"></p>
+  <button type="button" class="btn-ghost" id="modify-close">Close</button>
+</dialog>

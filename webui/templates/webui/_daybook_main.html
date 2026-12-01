@@ -86,11 +86,19 @@
 
     {% if turn_board %}{% include "webui/_turn_board.html" %}{% endif %}
 
-    {% if waitlist_panel %}{% include "webui/_waitlist_panel.html" %}{% endif %}
+    <div class="daybook-drawers">
+      {% if waitlist_panel %}
+      <details name="desk-panels"><summary>Waitlist ({{ waitlist_panel.rows|length }})</summary>
+        {% include "webui/_waitlist_panel.html" %}
+      </details>
+      {% endif %}
+      <details name="desk-panels"><summary>Snapshots</summary>
+        {% include "webui/_sync_status_card.html" %}
+      </details>
+    </div>
 
     {% if gaps_strip %}{% include "webui/_gaps_strip.html" %}{% endif %}
 
-    {% include "webui/_sync_status_card.html" %}
 
     <section class="intelbar">
       <div class="intel-title">Daybook Intelligence <span class="live"><span class="live-dot"></span>Live</span> <span class="shadow-state" id="shadowState" title="The embedded NEDB shadow store in this tab: the week's mirror plus the journal of local edits"></span></div>
