@@ -69,7 +69,10 @@ Built and verified so far:
 5. **Checkout & cashup** — sales and receipts (including emailed
    receipts) behind the provider-agnostic payments interface, and a
    cashup that closes the day's takings by tender — more than once
-   a day is fine; a cashup never locks the day.
+   a day is fine; a cashup never locks the day. At checkout, assign each
+   service line to the stylist who performed it. A guest can pay once for
+   color and a cut while each stylist receives their own service revenue
+   in Insights and payroll.
 6. **Products & inventory** — the retail shelf with barcodes,
    receiving, and stock adjustments.
 7. **Team** — staff records, levels, and a PIN time clock with

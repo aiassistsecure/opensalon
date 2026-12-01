@@ -260,9 +260,8 @@ class ColorLanguageFlowTests(WebuiTestBase):
         self.assertNotIn("st-finalized", block)
         self.assertEqual(self._pack_entry(appt.pk)["sale_state"], "open")
 
-        # The charge lands; the reconciler settles the ticket.
-        # The appointment itself never moves (the deferred
-        # tender's known shape) — green must come from the sale.
+        # The charge lands; the reconciler settles the ticket
+        # and completes the exact appointment linked to it.
         charge = GoDaddyTransactionData(
             transaction_id="txn-walk-1",
             type="AUTHORIZE",
@@ -276,13 +275,13 @@ class ColorLanguageFlowTests(WebuiTestBase):
         sale.refresh_from_db()
         self.assertEqual(sale.status, Sale.Status.COMPLETED)
         appt.refresh_from_db()
-        self.assertEqual(appt.status, "in_service")
+        self.assertEqual(appt.status, "completed")
         block = self._block_html(self._fragment_html(), appt.pk)
         self.assertIn("st-finalized", block)
         self.assertNotIn("st-checkout", block)
         entry = self._pack_entry(appt.pk)
         self.assertEqual(entry["sale_state"], "finalized")
-        self.assertEqual(entry["status"], "in_service")
+        self.assertEqual(entry["status"], "completed")
 
     def test_prepay_from_booked_lands_green(self):
         # Mark's prepay: a booked guest settles before anyone

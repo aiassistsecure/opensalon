@@ -24,10 +24,11 @@ import datetime
 from types import SimpleNamespace
 import json
 from decimal import Decimal, InvalidOperation
+from threading import Lock
 
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
-from django.db import IntegrityError
+from django.db import IntegrityError, connection, transaction
 from django.db.models import Count, Max, Min, Q
 from django.http import HttpResponseNotFound, JsonResponse
 from django.shortcuts import redirect, render
@@ -140,6 +141,24 @@ _TOGGLE_TARGETS = {
 # A follow-on service starting within this gap of the previous one's
 # end belongs to the same visit (the detail rail's Service Stack).
 VISIT_GAP = datetime.timedelta(minutes=15)
+CHECKOUT_INELIGIBLE_STATUSES = (
+    Appointment.Status.CANCELLED, Appointment.Status.COMPLETED, Appointment.Status.NO_SHOW,
+)
+# A receipt uses several writes on embedded NEDB. Serialize till requests
+# in the serving process so two desks cannot simultaneously sell one visit.
+_checkout_lock = Lock()
+
+
+def _appointment_chains(ordered_appointments):
+    visit, visit_end = [], None
+    for appointment in ordered_appointments:
+        if visit and appointment.start > visit_end + VISIT_GAP:
+            yield visit
+            visit, visit_end = [], None
+        visit.append(appointment)
+        visit_end = max(visit_end or appointment.end, appointment.end)
+    if visit:
+        yield visit
 
 # An in-span gap at least this long counts as an opening.
 OPENING_MIN_MINUTES = 30
@@ -331,6 +350,7 @@ def _day_book_context(request, *, light=False, kit=None):
     status_filter = request.GET.get("status", "")
 
     staff = []
+    checkout_staff = []
     rail_payloads = {}
     member_spans = {}
     agenda_pool = []
@@ -398,16 +418,9 @@ def _day_book_context(request, *, light=False, kit=None):
         for appt in day_appts:
             grouped.setdefault((appt.client_id, appt.staff_member_id), []).append(appt)
         for group in grouped.values():
-            visit, visit_end = [], None
-            for appt in group:
-                if visit and appt.start > visit_end + VISIT_GAP:
-                    for member_appt in visit:
-                        visits[member_appt.pk] = visit
-                    visit, visit_end = [], None
-                visit.append(appt)
-                visit_end = max(visit_end or appt.end, appt.end)
-            for member_appt in visit:
-                visits[member_appt.pk] = visit
+            for visit in _appointment_chains(group):
+                for item in visit:
+                    visits[item.pk] = visit
 
         # ---- per-client facts for the rail (record only) ----
         client_ids = {a.client_id for a in day_appts}
@@ -434,9 +447,23 @@ def _day_book_context(request, *, light=False, kit=None):
         # Rail-only reads: the pack never renders a card.
         client_notes = {}
         appt_notes = {}
+        checkout_candidates = {}
         if not light:
             from checkout.deposits import available_by_appointment
 
+            if day_appts:
+                checkout_staff = [
+                    {"id": member.pk, "name": member.display_name} for member in members
+                ]
+            clients_by_day = {}
+            for item in day_appts:
+                if item.status not in CHECKOUT_INELIGIBLE_STATUSES:
+                    key = item.client_id, item.start.astimezone(tz).date()
+                    clients_by_day.setdefault(key, []).append(item)
+            for appointments in clients_by_day.values():
+                for chain in _appointment_chains(appointments):
+                    for item in chain:
+                        checkout_candidates[item.pk] = chain
             deposit_by_appt = available_by_appointment(day_appts)
             visit_counts = {cid: row["n"] for cid, row in aggregates.items()}
             for note in ClientNote.objects.filter(
@@ -452,6 +479,21 @@ def _day_book_context(request, *, light=False, kit=None):
                     {"id": note.pk, "body": note.body}
                 )
 
+        def rail_service_line(item, amount):
+            return {
+                "id": item.pk,
+                "service": item.service.name if item.service else item.service_name,
+                "staff_id": item.staff_member_id,
+                "staff_name": item.staff_member.display_name,
+                "time_label": _fmt_time(item.start.astimezone(tz).time()),
+                "duration_label": _duration_label(
+                    int((item.end - item.start).total_seconds() // 60)
+                ),
+                "price_label": _price_label(amount),
+                "price": str(amount) if amount is not None else "",
+                "price_overridden": item.price_override is not None,
+            }
+
         def rail_payload(appt):
             visit = visits[appt.pk]
             stack, stack_minutes, stack_total = [], 0, Decimal("0")
@@ -461,17 +503,15 @@ def _day_book_context(request, *, light=False, kit=None):
                 stack_minutes += minutes
                 if amount is not None:
                     stack_total += amount
-                stack.append(
-                    {
-                        "id": item.pk,
-                        "service": item.service.name if item.service else item.service_name,
-                        "duration_label": _duration_label(minutes),
-                        "price_label": _price_label(amount),
-                        "price": str(amount) if amount is not None else "",
-                        "price_overridden": item.price_override is not None,
-                        "current": item.pk == appt.pk,
-                    }
-                )
+                line = rail_service_line(item, amount)
+                line["current"] = item.pk == appt.pk
+                stack.append(line)
+            visit_ids = {item.pk for item in visit}
+            additional_services = [
+                rail_service_line(item, amount_for(item))
+                for item in checkout_candidates.get(appt.pk, ())
+                if item.pk not in visit_ids
+            ]
             client = appt.client
             visit_deposit = sum(
                 (
@@ -508,6 +548,7 @@ def _day_book_context(request, *, light=False, kit=None):
                 "client_email_opt": client.email_opt_in,
                 "client_visits": visit_counts.get(client.pk, 0),
                 "stack": stack,
+                "additional_services": additional_services,
                 "stack_total_label": _duration_label(stack_minutes),
                 "stack_price_label": _price_label(stack_total) if stack_total else "",
                 "deposit_held": str(visit_deposit) if visit_deposit else "",
@@ -957,6 +998,7 @@ def _day_book_context(request, *, light=False, kit=None):
         "agenda_now_index": agenda_now_index,
         "rail": default_rail,
         "rail_data": rail_payloads,
+        "checkout_staff": checkout_staff,
         "categories": categories,
         "cat_filter": cat_filter,
         "status_filter": status_filter,
@@ -1657,18 +1699,104 @@ def _visit_for(appt):
         .select_related("service", "staff_member")
         .order_by("start")
     )
-    visit, visit_end = [], None
-    for row in rows:
-        if visit and row.start > visit_end + VISIT_GAP:
-            if any(a.pk == appt.pk for a in visit):
-                return visit
-            visit, visit_end = [], None
-        visit.append(row)
-        visit_end = max(visit_end or row.end, row.end)
-    return visit if any(a.pk == appt.pk for a in visit) else [appt]
+    for visit in _appointment_chains(rows):
+        if any(item.pk == appt.pk for item in visit):
+            return visit
+    return [appt]
 
 
-def _do_checkout(appt, payload):
+def _checkout_id(value):
+    if type(value) not in (int, str):
+        raise ValueError
+    pk = int(value)
+    if not 0 < pk < 2**63:
+        raise ValueError
+    return pk
+
+
+def _checkout_visit(appt, additional_ids):
+    """Expand the default stack only with explicitly requested adjacent lines."""
+    visit = _visit_for(appt)
+    if additional_ids is None:
+        return visit
+    if not isinstance(additional_ids, list):
+        raise ValueError("bad additional service lines")
+    try:
+        requested = {_checkout_id(value) for value in additional_ids}
+    except ValueError:
+        raise ValueError("bad additional service lines") from None
+    requested.difference_update(item.pk for item in visit)
+    if not requested:
+        return visit
+    salon = appt.staff_member.salon
+    tz = _tz(salon)
+    day = appt.start.astimezone(tz).date()
+    midnight = datetime.datetime.combine(day, datetime.time.min, tzinfo=tz)
+    additions = list(
+        Appointment.objects.filter(
+            pk__in=requested,
+            client_id=appt.client_id,
+            staff_member__salon=salon,
+            start__gte=midnight,
+            start__lt=midnight + datetime.timedelta(days=1),
+        )
+        .exclude(status__in=CHECKOUT_INELIGIBLE_STATUSES)
+        .select_related("service", "staff_member")
+    )
+    if len(additions) != len(requested):
+        raise ValueError("select open services for this guest on the same day")
+    combined = sorted(visit + additions, key=lambda item: (item.start, item.pk))
+    if len(next(_appointment_chains(combined))) != len(combined):
+        raise ValueError("added services must be part of the same visit")
+    return combined
+
+
+def _lock_checkout_visit(appt, visit, additional_ids):
+    """Lock candidate rows in canonical order, then re-read the visit."""
+    expected_ids = {item.pk for item in visit}
+    locked_ids = set(
+        Appointment.objects.filter(pk__in=expected_ids).order_by("pk")
+        .select_for_update().values_list("pk", flat=True)
+    )
+    if locked_ids != expected_ids:
+        raise ValueError("visit changed; reopen checkout")
+    appt.refresh_from_db()
+    current = _checkout_visit(appt, additional_ids)
+    if {item.pk for item in current} != expected_ids:
+        raise ValueError("visit changed; reopen checkout")
+    return current
+
+
+def _checkout_service_performers(salon, visit, raw_assignments):
+    """Resolve optional service-line overrides before any sale is written."""
+    by_appointment = {str(item.pk): item.staff_member_id for item in visit}
+    if raw_assignments is None:
+        return by_appointment
+    if not isinstance(raw_assignments, dict):
+        raise ValueError("bad service performer assignments")
+    overrides = {}
+    for appointment_id, value in raw_assignments.items():
+        if appointment_id not in by_appointment:
+            raise ValueError("service line is not on this visit")
+        if value is None:
+            continue
+        try:
+            overrides[appointment_id] = _checkout_id(value)
+        except ValueError:
+            raise ValueError("invalid service performer") from None
+    requested = set(overrides.values())
+    if requested:
+        valid = set(
+            StaffMember.objects.filter(pk__in=requested, salon=salon, active=True)
+            .values_list("pk", flat=True)
+        )
+        if valid != requested:
+            raise ValueError("select an active staff member from this salon")
+    by_appointment.update(overrides)
+    return by_appointment
+
+
+def _do_checkout(appt, payload, *, lock_rows=False):
     """Settle a visit: sale + items + tender + stock + receipt.
 
     The one checkout law for the day book (and any future POS
@@ -1785,11 +1913,39 @@ def _do_checkout(appt, payload):
         )
         if refusal:
             return refusal, None, None
-    visit = _visit_for(appt)
+    try:
+        additional_ids = payload.get("additional_appointment_ids")
+        visit = _checkout_visit(appt, additional_ids)
+        if lock_rows:
+            visit = _lock_checkout_visit(appt, visit, additional_ids)
+    except ValueError as exc:
+        return str(exc), None, None
+    if any(a.status == Appointment.Status.CANCELLED for a in visit):
+        return "appointment has been cancelled", None, None
     if any(a.status == Appointment.Status.COMPLETED for a in visit):
         return "visit already completed", None, None
     if any(a.status == Appointment.Status.NO_SHOW for a in visit):
         return "visit has a no-show", None, None
+    related_sales = dict(
+        SaleItem.objects.filter(
+            appointment_id__in=[item.pk for item in visit],
+            sale__status__in=(Sale.Status.OPEN, Sale.Status.COMPLETED),
+        ).values_list("sale_id", "sale__status")
+    )
+    if Sale.Status.COMPLETED in related_sales.values():
+        return "service is already on a completed sale", None, None
+    if related_sales and Payment.objects.filter(
+        sale_id__in=related_sales,
+        method=Payment.Method.GODADDY,
+        status__in=(Payment.Status.PENDING, Payment.Status.COMPLETED),
+    ).exists():
+        return "service is already on a GoDaddy checkout ticket", None, None
+    try:
+        performers = _checkout_service_performers(
+            salon, visit, payload.get("service_performers")
+        )
+    except ValueError as exc:
+        return str(exc), None, None
     prices, base_level_id = _price_lookup(salon)
     service_lines = []
     for a in visit:
@@ -1839,6 +1995,8 @@ def _do_checkout(appt, payload):
             sale=sale,
             kind=SaleItem.Kind.SERVICE,
             service=a.service,
+            appointment=a,
+            performed_by_id=performers[str(a.pk)],
             description=description,
             unit_price=amount,
             quantity=1,
@@ -1945,16 +2103,20 @@ def day_book_checkout(request):
         appt_id = int(payload["appointment_id"])
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
         return JsonResponse({"ok": False, "error": "bad payload"}, status=400)
-    appt = (
-        Appointment.objects.select_related("staff_member", "client")
-        .filter(pk=appt_id)
-        .first()
-    )
-    if appt is None:
-        return JsonResponse(
-            {"ok": False, "error": "no such appointment"}, status=404
+    lock_rows = connection.features.has_select_for_update
+    # NEDB disables SQL row locks. Its embedded runtime serves all till
+    # requests in one process, where the local lock protects slot claims.
+    with (transaction.atomic() if lock_rows else _checkout_lock):
+        appt = (
+            Appointment.objects.select_related("staff_member", "client")
+            .filter(pk=appt_id)
+            .first()
         )
-    error, sale, pending = _do_checkout(appt, payload)
+        if appt is None:
+            return JsonResponse(
+                {"ok": False, "error": "no such appointment"}, status=404
+            )
+        error, sale, pending = _do_checkout(appt, payload, lock_rows=lock_rows)
     if error:
         return JsonResponse({"ok": False, "error": error}, status=400)
     from checkout.deposits import deposit_amounts_for_sale

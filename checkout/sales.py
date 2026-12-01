@@ -46,7 +46,9 @@ from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from django.utils import timezone
 
+from bookings.models import Appointment
 from catalog.models import StockMovement
+from team.models import StaffMember
 
 from .models import Payment, Sale, SaleItem
 from .receipts import build_receipt
@@ -241,16 +243,18 @@ def complete_sale(sale, provider, method=None):
 def finalize_sale(sale):
     """The settlement tail, shared by every tender route.
 
-    Marks ``sale`` completed, appends one SALE ``StockMovement``
-    per product line, and builds the receipt. ``complete_sale``
+    Completes linked appointments, marks ``sale`` completed, appends one
+    SALE ``StockMovement`` per product line, and builds the receipt. ``complete_sale``
     calls this the moment a charge lands; a deferred tender (see
     ``checkout.godaddy``) calls it when its out-of-band payment is
     confirmed, so a sale settles exactly the same way no matter
     which route paid it. The caller owns recording the completed
     ``Payment`` first, inside its own transaction.
     """
+    completed_at = timezone.now()
+    _complete_linked_appointments(sale, completed_at)
     sale.status = Sale.Status.COMPLETED
-    sale.completed_at = timezone.now()
+    sale.completed_at = completed_at
     sale.save(update_fields=["status", "completed_at"])
     for item in sale.items.filter(kind=SaleItem.Kind.PRODUCT, product__isnull=False):
         StockMovement.objects.create(
@@ -260,3 +264,26 @@ def finalize_sale(sale):
             note=f"Sale #{sale.pk}",
         )
     return build_receipt(sale)
+
+
+def _complete_linked_appointments(sale, completed_at):
+    if sale.client_id is None:
+        return
+    appointment_ids = list(
+        sale.items.filter(kind=SaleItem.Kind.SERVICE, appointment_id__isnull=False)
+        .order_by().values_list("appointment_id", flat=True)
+    )
+    if not appointment_ids:
+        return
+    salon_staff = StaffMember.objects.filter(salon_id=sale.salon_id).values("pk")
+    Appointment.objects.filter(
+        pk__in=appointment_ids,
+        client_id=sale.client_id,
+        staff_member_id__in=salon_staff,
+        status__in=(
+            Appointment.Status.BOOKED,
+            Appointment.Status.CONFIRMED,
+            Appointment.Status.ARRIVED,
+            Appointment.Status.IN_SERVICE,
+        ),
+    ).update(status=Appointment.Status.COMPLETED, updated_at=completed_at)

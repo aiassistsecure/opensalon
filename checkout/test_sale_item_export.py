@@ -85,7 +85,7 @@ class SaleItemExportTests(TestCase):
             "kind": "service", "service_id": self.service.pk,
             "product_id": None, "description": "Haircut, deluxe",
             "quantity": 1, "unit_price": "85.00",
-            "discount_amount": "5.00"})
+            "discount_amount": "5.00", "performed_by_id": None, "appointment_id": None})
         self.assertEqual(records[1]["product_id"], self.product.pk)
         self.assertIsNone(records[1]["service_id"])
         self.assertEqual(records[1]["unit_price"], "24.50")

@@ -122,6 +122,10 @@ class SaleItem(StrictConstraints):
     past sale. The optional service/product links are SET_NULL so
     deleting a catalogue entry preserves the sale record.
 
+    Daybook service lines can record the appointment being settled and the
+    stylist who actually performed the service. Either link may be absent
+    on older sales or on sales entered outside the Daybook.
+
     ``discount_amount`` is this line's own recorded discount
     (default none, never negative): ``line_total`` is the line's
     subtotal less that discount, while ``unit_price`` stays the
@@ -146,6 +150,20 @@ class SaleItem(StrictConstraints):
         null=True,
         blank=True,
         related_name="sale_items",
+    )
+    appointment = models.ForeignKey(
+        "bookings.Appointment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sale_items",
+    )
+    performed_by = models.ForeignKey(
+        "team.StaffMember",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="performed_sale_items",
     )
     product = models.ForeignKey(
         Product,

@@ -857,6 +857,13 @@ body.page-light .foot { color: #a2987d; }
   font-size: 13.5px;
 }
 .co-line-r { display: inline-flex; align-items: center; gap: 6px; }
+.co-service-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.co-performer { display: inline-flex; align-items: center; gap: 8px; grid-column: 1 / -1; }
+.co-performer select { max-width: 100%; font: inherit; }
+.co-related { margin: 0 0 12px; padding: 6px 10px; border: 1px solid rgba(120, 100, 40, .25); border-radius: 8px; }
+.co-related legend { font-size: 12px; font-weight: 700; }
+.co-extra-service { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; font-size: 13px; }
+.co-extra-service span { flex: 1; }
 .co-qty { color: #8a6d1f; font-weight: 700; }
 .co-step {
   border: 1px solid rgba(120, 100, 40, .35); background: #fffdf6;

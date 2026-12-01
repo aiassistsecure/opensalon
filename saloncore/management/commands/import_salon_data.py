@@ -83,7 +83,7 @@ update an existing row at all):
   derived from StockMovement rows, not stored on Product.
 - Sale             <- (salon, client, created_at, completed_at,
   voided_at); restored after products so sale lines can resolve
-  them. SaleItem <- (sale, kind, service, product, description);
+  them. SaleItem <- (sale, kind, service, product, description, performed_by, appointment);
   Payment (sale_payments) <- (sale, method, created_at). Sale and
   SaleItem each carry ``discount_amount`` as an exact string,
   parsed as Decimal, never a float, restored as a default so a
@@ -410,6 +410,7 @@ reminder sends and campaign sends follow the same
 """
 
 import json
+from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 
 from django.core.management.base import BaseCommand, CommandError
@@ -535,7 +536,9 @@ KNOWN_KEYS = {
     "sale_items": {"id", "sale_id", "kind", "service_id",
                    "service_external_id", "product_id",
                    "product_external_id", "description", "quantity",
-                   "unit_price", "discount_amount"},
+                   "unit_price", "discount_amount", "performed_by_id",
+                   "performed_by_external_id", "appointment_id",
+                   "appointment_external_id"},
     "sale_payments": {"id", "sale_id", "method", "amount", "status",
                       "created_at", "updated_at"},
     "stock_movements": {"id", "product_id", "product_external_id",
@@ -737,7 +740,9 @@ _ID_FIELDS = {
     "sales": ("id", "salon_id", "client_id", "client_external_id"),
     "sale_items": ("id", "sale_id", "service_id",
                    "service_external_id", "product_id",
-                   "product_external_id"),
+                   "product_external_id", "performed_by_id",
+                   "performed_by_external_id", "appointment_id",
+                   "appointment_external_id"),
     "sale_payments": ("id", "sale_id"),
     "stock_movements": ("id", "product_id", "product_external_id"),
     "attendance_records": ("id", "staff_member_id",
@@ -794,6 +799,10 @@ _EXTERNAL_ID_LIMITS = {
         Client._meta.get_field("external_id").max_length,
     ("sale_items", "service_external_id"):
         Service._meta.get_field("external_id").max_length,
+    ("sale_items", "appointment_external_id"):
+        Appointment._meta.get_field("external_id").max_length,
+    ("sale_items", "performed_by_external_id"):
+        StaffMember._meta.get_field("external_id").max_length,
     ("sale_items", "product_external_id"):
         Product._meta.get_field("external_id").max_length,
     ("stock_movements", "product_external_id"):
@@ -851,6 +860,82 @@ def _normalise_ids(data):
                     f"which exceeds the {limit}-character limit; "
                     f"refusing to truncate an id (truncation would "
                     f"create a different identity).")
+
+
+def _sale_item_links(data):
+    """Resolve optional service credit and booked visits using file-local IDs."""
+    sales = {r["id"]: r for r in data["sales"]}
+    staff_salon = {r["id"]: r["salon_id"] for r in data["staff_members"]}
+    staff_by_ext = {(r["salon_id"], r["external_id"]): r["id"]
+                    for r in data["staff_members"] if r.get("external_id")}
+    appointments = {r["id"]: r for r in data["appointments"]}
+    appt_by_ext = {r["external_id"]: r["id"] for r in data["appointments"]
+                   if r.get("external_id")}
+    client_salon = {r["id"]: r["salon_id"] for r in data["clients"]}
+    client_by_ext = {r["external_id"]: r["id"] for r in data["clients"]
+                     if r.get("external_id")}
+    appt_staff_by_ext = {r["external_id"]: r["id"] for r in data["staff_members"]
+                         if r.get("external_id")}
+    links = []
+    for item in data["sale_items"]:
+        sale = sales[item["sale_id"]]
+        salon = sale["salon_id"]
+        staff_ext = item.get("performed_by_external_id")
+        staff_id = staff_by_ext.get((salon, staff_ext), item.get("performed_by_id"))
+        if (staff_ext or staff_id is not None) and staff_salon.get(staff_id) != salon:
+            raise CommandError(
+                f"Dangling reference: sale item {item['id']!r} performed_by "
+                f"is absent from the sale's salon.")
+        appt_ext = item.get("appointment_external_id")
+        appt_id = appt_by_ext.get(appt_ext, item.get("appointment_id"))
+        if appt_ext or appt_id is not None:
+            appt = _ref(appointments, appt_id, "appointment")
+            client = client_by_ext.get(sale.get("client_external_id"), sale.get("client_id"))
+            appt_client = client_by_ext.get(appt.get("client_external_id"), appt.get("client_id"))
+            appt_staff = appt_staff_by_ext.get(appt.get("staff_member_external_id"),
+                                                appt.get("staff_member_id"))
+            if (client != appt_client or client_salon.get(appt_client) != salon
+                    or staff_salon.get(appt_staff) != salon):
+                raise CommandError(f"Sale item {item['id']!r} appointment must "
+                                   "belong to the sale's client and salon.")
+        links.append((staff_id, appt_id))
+    return links
+
+
+def _match_sale_lines(existing_keys, incoming):
+    """Match old portable identities without erasing credit or adding a charge.
+
+    Match explicit links first. A single remaining uncredited stored line can
+    acquire the links on its one incoming counterpart. Legacy rows cannot
+    identify which of several credited versions to update.
+    """
+    available = defaultdict(set)
+    requested = defaultdict(set)
+    for key in existing_keys:
+        available[key[:-2]].add(key)
+    for key, _, _ in incoming:
+        if key is not None:
+            requested[key[:-2]].add(key)
+    for key, row, defaults in incoming:
+        if key is None or key in available[key[:-2]]:
+            yield key, defaults
+            continue
+        base = key[:-2]
+        unmatched = available[base] - requested[base]
+        legacy = not any(field in row for field in (
+            "performed_by_id", "performed_by_external_id",
+            "appointment_id", "appointment_external_id"))
+        if legacy and unmatched:
+            if len(unmatched) != 1:
+                raise CommandError(f"Ambiguous legacy sale item {row['id']!r}: "
+                                   "multiple stored lines match its description and catalog item.")
+            yield next(iter(unmatched)), defaults
+        elif (key[-2:] != (None, None) and unmatched == {base + (None, None)}
+              and len(requested[base] - available[base]) == 1):
+            yield base + (None, None), dict(defaults, performed_by_id=key[-2],
+                                           appointment_id=key[-1])
+        else:
+            yield key, defaults
 
 
 def _check_ref(ids, old_id, what):
@@ -1302,6 +1387,7 @@ def _validate(data):
                 raise CommandError(
                     f"Bad sale_items discount_amount: "
                     f"{row.get('discount_amount')!r} is negative.")
+    _sale_item_links(data)
     for row in data["sale_payments"]:
         _check_ref(sale_ids, row["sale_id"], "sale")
         if row["method"] not in Payment.Method.values:
@@ -2558,13 +2644,44 @@ def _build_slice5_previews(data):
         file_sale[str(row["id"])] = entity
 
     planned = {}
-    for it in SaleItem.objects.select_related(
-            "service__category__salon", "product__salon"):
+    line_links = _sale_item_links(data)
+
+    def performer_key(salon, external, name):
+        return (salon, "ext", external) if external else (salon, "name", name)
+
+    file_staff = {row["id"]: performer_key(salon_name[str(row["salon_id"])],
+                                          row.get("external_id"), row["display_name"])
+                  for row in data["staff_members"]}
+    staff_by_ext = {r["external_id"]: file_staff[r["id"]] for r in data["staff_members"]
+                    if r.get("external_id")}
+    file_appt = {}
+    for r in data["appointments"]:
+        file_appt[r["id"]] = r.get("external_id") or (
+            resolve(file_client, client_by_ext, r, "client_id", "client_external_id"),
+            resolve(file_staff, staff_by_ext, r, "staff_member_id", "staff_member_external_id"),
+            _checked_datetime(r["start"], "appointments start"),
+            _checked_datetime(r["end"], "appointments end"))
+    for it in SaleItem.objects.prefetch_related(
+            "service__category__salon", "product__salon", "performed_by__salon",
+            "appointment__client__salon", "appointment__staff_member__salon"):
+        appt = it.appointment
+        visit = None
+        if appt:
+            member = appt.staff_member
+            visit = appt.external_id or (
+                db_client_key(appt.client),
+                performer_key(member.salon.name, member.external_id, member.display_name),
+                appt.start, appt.end)
+        staff = it.performed_by
+        performer = (performer_key(staff.salon.name, staff.external_id, staff.display_name)
+                     if staff else None)
         planned[(it.sale_id, it.kind, db_service_key(it.service),
-                 db_product_key(it.product), it.description)] = {
+                 db_product_key(it.product), it.description, performer, visit)] = {
             "quantity": it.quantity, "unit_price": it.unit_price,
-            "discount_amount": it.discount_amount}
-    for i, row in enumerate(data["sale_items"]):
+            "discount_amount": it.discount_amount,
+            "performed_by_id": performer, "appointment_id": visit}
+    incoming = []
+    for row, (staff_id, appt_id) in zip(data["sale_items"], line_links):
         sale = file_sale.get(str(row["sale_id"]))
         if (row.get("service_id") is not None
                 or row.get("service_external_id")):
@@ -2580,17 +2697,19 @@ def _build_slice5_previews(data):
             product_ok = product is not None
         else:
             product, product_ok = None, True
-        key = ((sale, row["kind"], service, product,
-                row.get("description", ""))
+        key = ((sale, row["kind"], service, product, row.get("description", ""),
+                file_staff.get(staff_id), file_appt.get(appt_id))
                if sale is not None and service_ok and product_ok
                else None)
-        _preview_tally(previews["sale_items"], planned, key, {
+        incoming.append((key, row, {
             "quantity": row.get("quantity", 1),
             "unit_price": Decimal(str(row["unit_price"])),
             "discount_amount": (
                 Decimal(str(row["discount_amount"]))
                 if row.get("discount_amount") is not None
-                else Decimal("0.00"))}, i)
+                else Decimal("0.00"))}))
+    for i, (key, defaults) in enumerate(_match_sale_lines(planned, incoming)):
+        _preview_tally(previews["sale_items"], planned, key, defaults, i)
 
     planned = {}
     for p in Payment.objects.all():
@@ -3617,16 +3736,21 @@ class Command(BaseCommand):
         for obj, raw in restores:
             _restore_created_at(obj, raw)
 
+        line_links = _sale_item_links(data)
         item_part = _Partition()
         for item in SaleItem.objects.filter(
                 sale_id__in=[s.pk for s in sales.values()]):
             item_part.seed(
                 (item.sale_id, item.kind, item.service_id,
-                 item.product_id, item.description),
+                 item.product_id, item.description, item.performed_by_id, item.appointment_id),
                 item, {
                     "quantity": item.quantity,
                     "unit_price": item.unit_price,
-                    "discount_amount": item.discount_amount})
+                    "discount_amount": item.discount_amount,
+                    "performed_by_id": item.performed_by_id,
+                    "appointment_id": item.appointment_id})
+        incoming = []
+        items = []
         total = len(data["sale_items"])
         for seen, row in enumerate(data["sale_items"], 1):
             tick(seen, total, "sale_items")
@@ -3651,16 +3775,20 @@ class Command(BaseCommand):
                     if row.get("discount_amount") is not None
                     else Decimal("0.00")),
             }
-            item_part.apply(
-                (sale.pk, row["kind"],
-                 service.pk if service is not None else None,
-                 product.pk if product is not None else None,
-                 row.get("description", "")),
-                SaleItem(sale=sale, kind=row["kind"], service=service,
-                         product=product,
-                         description=row.get("description", ""),
-                         **defaults),
-                defaults)
+            staff_id, appt_id = line_links[seen - 1]
+            performer = staff_members.get(staff_id)
+            visit = appointments.get(appt_id)
+            key = (sale.pk, row["kind"], service.pk if service else None,
+                   product.pk if product else None, row.get("description", ""),
+                   performer.pk if performer else None, visit.pk if visit else None)
+            incoming.append((key, row, defaults))
+            items.append(SaleItem(
+                sale=sale, kind=row["kind"], service=service, product=product,
+                performed_by=performer, appointment=visit,
+                description=row.get("description", ""), **defaults))
+        matches = _match_sale_lines(item_part.by_key, incoming)
+        for item, (key, defaults) in zip(items, matches):
+            item_part.apply(key, item, defaults)
         _flush_creates(SaleItem, item_part.pending, bulk_ok)
 
         payment_part = _Partition()

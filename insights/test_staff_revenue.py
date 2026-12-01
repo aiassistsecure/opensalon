@@ -275,6 +275,24 @@ class RevenueByStaffTests(TestCase):
             by_name["Unattributed"].retail_revenue, Decimal("40.00")
         )
 
+    def test_line_credit_overrides_appointment_and_counts_shared_ticket_once_per_staff(self):
+        self._appt(self.client_a, self.staff_a)
+        sale = self._sale(self.client_a)
+        self._item(sale, SaleItem.Kind.SERVICE, "65.00", service=self.cut)
+        for amount in ["110.00", "45.00"]:
+            line = self._item(sale, SaleItem.Kind.SERVICE, amount, service=self.colour)
+            line.performed_by = self.staff_b
+            line.discount_amount = Decimal("5.00")
+            line.save()
+        self._item(sale, SaleItem.Kind.PRODUCT, "18.00")
+        rows = self._by_name(revenue_by_staff(self.salon, self.start, self.end))
+        self.assertEqual(set(rows), {"Alice", "Bob"})
+        self.assertEqual(rows["Alice"].service_revenue, Decimal("65.00"))
+        self.assertEqual(rows["Alice"].retail_revenue, Decimal("18.00"))
+        self.assertEqual(rows["Bob"].service_revenue, Decimal("145.00"))
+        self.assertEqual(rows["Bob"].retail_revenue, Decimal("0.00"))
+        self.assertEqual([rows[n].sale_count for n in ("Alice", "Bob")], [1, 1])
+
     def test_query_count_stays_flat_with_many_client_days(self):
         for index in range(12):
             client = Client.objects.create(

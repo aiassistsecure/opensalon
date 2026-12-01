@@ -815,6 +815,193 @@ class CardEditTests(WritePathTests):
 
 
 class CheckoutTests(WritePathTests):
+    def _other_stylist(self, name="Eva", *, active=True, salon=None):
+        return StaffMember.objects.create(
+            salon=salon or self.salon,
+            staff_level=self.level if salon is None else None,
+            display_name=name,
+            active=active,
+        )
+
+    def _appointment_with_stylist(self, stylist, start_hour=11):
+        appointment = self._make_appt(start_hour=start_hour, end_hour=start_hour + 1)
+        appointment.staff_member = stylist
+        appointment.save(update_fields=["staff_member"])
+        return appointment
+
+    def test_checkout_can_credit_different_staff_per_service(self):
+        from checkout.models import SaleItem
+
+        first = self._make_appt()
+        second = self._make_appt(start_hour=11, end_hour=12)
+        performer = self._other_stylist()
+        response = self._post(
+            "webui:daybook_checkout",
+            {
+                "appointment_id": first.pk,
+                "service_performers": {str(first.pk): str(performer.pk)},
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        items = SaleItem.objects.filter(sale_id=response.json()["sale_id"])
+        self.assertEqual(
+            dict(items.values_list("appointment_id", "performed_by_id")),
+            {first.pk: performer.pk, second.pk: self.member.pk},
+        )
+        self.assertEqual(
+            list(items.values_list("unit_price", flat=True)), [Decimal("85")] * 2,
+        )
+        first.refresh_from_db()
+        self.assertEqual(first.staff_member_id, self.member.pk)
+
+    def test_checkout_can_include_another_stylists_appointment_explicitly(self):
+        from checkout.models import Sale
+
+        first = self._make_appt()
+        other = self._other_stylist()
+        second = self._appointment_with_stylist(other)
+        distant = self._appointment_with_stylist(other, start_hour=15)
+        response = self._post(
+            "webui:daybook_checkout",
+            {"appointment_id": first.pk, "additional_appointment_ids": [second.pk]},
+        )
+        self.assertEqual(response.status_code, 200)
+        sale = Sale.objects.get(pk=response.json()["sale_id"])
+        self.assertEqual(sale.total, Decimal("170"))
+        self.assertEqual(
+            dict(sale.items.values_list("appointment_id", "performed_by_id")),
+            {first.pk: self.member.pk, second.pk: other.pk},
+        )
+        first.refresh_from_db()
+        second.refresh_from_db()
+        distant.refresh_from_db()
+        self.assertEqual(first.status, Appointment.Status.COMPLETED)
+        self.assertEqual(second.status, Appointment.Status.COMPLETED)
+        self.assertEqual(distant.status, Appointment.Status.CONFIRMED)
+
+    def test_checkout_without_selection_leaves_other_stylists_appointment_open(self):
+        from checkout.models import SaleItem
+
+        first = self._make_appt()
+        other = self._other_stylist()
+        second = self._appointment_with_stylist(other)
+        response = self._post("webui:daybook_checkout", {"appointment_id": first.pk})
+        self.assertEqual(response.status_code, 200)
+        item = SaleItem.objects.get(sale_id=response.json()["sale_id"])
+        self.assertEqual((item.appointment_id, item.performed_by_id), (first.pk, self.member.pk))
+        second.refresh_from_db()
+        self.assertEqual(second.status, Appointment.Status.CONFIRMED)
+
+    def test_checkout_cannot_bill_a_settled_appointment_after_status_change(self):
+        from checkout.models import Sale
+
+        appointment = self._make_appt()
+        payload = {"appointment_id": appointment.pk, "method": "cash"}
+        self.assertEqual(self._post("webui:daybook_checkout", payload).status_code, 200)
+        appointment.status = Appointment.Status.CONFIRMED
+        appointment.save(update_fields=["status"])
+        repeated = self._post("webui:daybook_checkout", payload)
+        self.assertEqual(repeated.status_code, 400)
+        self.assertIn("completed sale", repeated.json()["error"])
+        self.assertEqual(Sale.objects.count(), 1)
+
+    def test_checkout_refuses_invalid_assignment_or_service_before_writing(self):
+        from checkout.models import Sale
+
+        first = self._make_appt()
+        other = self._other_stylist()
+        distant = self._appointment_with_stylist(other, start_hour=15)
+        foreign_salon = Salon.objects.create(name="Another Salon")
+        foreign = self._other_stylist(salon=foreign_salon)
+        inactive = self._other_stylist(name="Retired stylist", active=False)
+        unrelated_client = Client.objects.create(salon=self.salon, first_name="Other")
+        unrelated = self._appointment_with_stylist(other)
+        unrelated.client = unrelated_client
+        unrelated.save(update_fields=["client"])
+        for extra in (
+            {"service_performers": {str(first.pk): foreign.pk}},
+            {"service_performers": {str(first.pk): inactive.pk}},
+            {"service_performers": {str(first.pk): True}},
+            {"service_performers": {str(distant.pk): other.pk}},
+            {"additional_appointment_ids": [distant.pk]},
+            {"additional_appointment_ids": [unrelated.pk]},
+        ):
+            with self.subTest(payload=extra):
+                response = self._post(
+                    "webui:daybook_checkout", {"appointment_id": first.pk, **extra},
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(Sale.objects.exists())
+        first.refresh_from_db()
+        self.assertEqual(first.status, Appointment.Status.CONFIRMED)
+
+    def test_daybook_exposes_bounded_checkout_choices_and_staff_defaults(self):
+        first = self._make_appt()
+        other = self._other_stylist()
+        second = self._appointment_with_stylist(other)
+        self._appointment_with_stylist(other, start_hour=15)
+        inactive = self._other_stylist(name="Retired stylist", active=False)
+        response = self.client.get(reverse("webui:daybook"), {"date": "2026-11-02"})
+        payload = response.context["rail_data"][first.pk]
+        self.assertEqual(payload["stack"][0]["staff_id"], self.member.pk)
+        self.assertEqual(
+            [item["id"] for item in payload["additional_services"]], [second.pk],
+        )
+        staff_ids = {member["id"] for member in response.context["checkout_staff"]}
+        self.assertEqual(staff_ids, {self.member.pk, other.pk})
+        self.assertNotIn(inactive.pk, staff_ids)
+        self.assertContains(response, "Add another service from this visit")
+        fragment = self.client.get(
+            reverse("webui:daybook_fragment"), {"date": "2026-11-02"},
+        )
+        self.assertEqual(fragment.context["rail_data"][first.pk], payload)
+        self.assertEqual(fragment.context["checkout_staff"], response.context["checkout_staff"])
+
+    def test_checkout_does_not_double_bill_any_appointment_on_pending_ticket(self):
+        from checkout.godaddy import GoDaddyTransactionData, reconcile_godaddy
+        from checkout.models import Sale
+
+        first = self._make_appt()
+        other = self._other_stylist()
+        second = self._appointment_with_stylist(other)
+        pending = self._post(
+            "webui:daybook_checkout",
+            {
+                "appointment_id": first.pk,
+                "additional_appointment_ids": [second.pk],
+                "method": "godaddy",
+            },
+        )
+        self.assertEqual(pending.status_code, 200)
+        self.assertTrue(pending.json()["pending"])
+        self.assertEqual(pending.json()["key_in_amount"], "$170")
+        repeated = self._post(
+            "webui:daybook_checkout", {"appointment_id": second.pk, "method": "cash"},
+        )
+        self.assertEqual(repeated.status_code, 400)
+        self.assertIn("already on a GoDaddy checkout ticket", repeated.json()["error"])
+        self.assertEqual(Sale.objects.count(), 1)
+        sale = Sale.objects.get(pk=pending.json()["sale_id"])
+        payment = sale.payments.get()
+        terminal = mock.Mock()
+        terminal.list_transactions.return_value = [
+            GoDaddyTransactionData(
+                transaction_id="tap-multi-stylist", type="SALE", status="COMPLETED",
+                amount=payment.amount, occurred_at=payment.created_at,
+            )
+        ]
+        result = reconcile_godaddy(self.salon, client=terminal)
+        self.assertEqual(len(result.matched), 1)
+        sale.refresh_from_db()
+        self.assertEqual(sale.status, Sale.Status.COMPLETED)
+        self.assertEqual(
+            dict(sale.items.values_list("appointment_id", "performed_by_id")),
+            {first.pk: self.member.pk, second.pk: other.pk},
+        )
+        for appointment in (first, second):
+            appointment.refresh_from_db()
+            self.assertEqual(appointment.status, Appointment.Status.COMPLETED)
+
     def _product(self, stock=3):
         from catalog.models import Product, StockMovement
 
