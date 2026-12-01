@@ -3,12 +3,17 @@
   <div class="book-main">
     <section class="day-head">
       <div class="day-title-wrap">
-        <a class="chev" href="?date={{ prev_day|date:'Y-m-d' }}" aria-label="Previous day">‹</a>
-        <div>
-          <h1 class="day-title">{{ day|date:"l" }}</h1>
-          <div class="day-sub">{{ day|date:"F j, Y" }}</div>
-        </div>
-        <a class="chev" href="?date={{ next_day|date:'Y-m-d' }}" aria-label="Next day">›</a>
+        <h1 class="day-title">{{ day|date:"l" }}</h1>
+        <div class="day-sub">{{ day|date:"F j, Y" }}</div>
+        <nav class="db-date-nav" aria-label="Change Daybook date">
+          {% for unit, previous, following in day_navigation %}
+          <div class="db-date-step">
+            <a href="{% querystring date=previous.isoformat %}" aria-label="Previous {{ unit|lower }}" title="Previous {{ unit|lower }}">‹</a>
+            <span>{{ unit }}</span>
+            <a href="{% querystring date=following.isoformat %}" aria-label="Next {{ unit|lower }}" title="Next {{ unit|lower }}">›</a>
+          </div>
+          {% endfor %}
+        </nav>
       </div>
       <nav class="week" aria-label="Week">
         {% for d in week_days %}<a class="wpill{% if d == day %} active{% endif %}" href="?date={{ d|date:'Y-m-d' }}"><span class="wp-d">{{ d|date:"D" }}</span><span class="wp-n">{{ d|date:"j" }}</span></a>{% endfor %}
