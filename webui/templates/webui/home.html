@@ -1,0 +1,37 @@
+{% extends "webui/base.html" %}{% load static %}
+{% block title %}Home{% endblock %}
+{% block body_class %}page-light page-home{% endblock %}
+{% block content %}
+<div class="desk-home" data-status-url="{% url 'webui:daybook_status' %}">
+<header class="home-title"><h1>Home</h1>{% if day %}<time>{{ day|date:"l, F j, Y" }}</time>{% endif %}</header>
+{% if salon %}
+<section class="home-hero">
+  <div><h2>Today at {{ salon.name }}</h2>
+  <p><strong>{{ appointments }}</strong> appointment{{ appointments|pluralize }} <span>·</span> <strong>{{ rostered }}</strong> stylist{{ rostered|pluralize }} rostered</p>
+  <a class="btn-grad" href="{% url 'webui:daybook' %}">Open Daybook →</a></div>
+</section>
+<section class="home-metrics" aria-label="Metrics as of {{ as_of }}">
+  <div><span>Projected service sales</span><b>{{ projected }}</b><small>{% if unpriced %}{{ unpriced }} unpriced{% else %}Today's booked services{% endif %}</small></div>
+  <div><span>Payments collected</span><b>{{ collected }}</b><small>As of {{ as_of }}</small></div>
+  <div><span>Booked chair time</span><b>{% if utilization != None %}{{ utilization }}%{% else %}—{% endif %}</b><small>{% if utilization != None %}Of rostered time less breaks{% else %}No bookable roster time{% endif %}</small></div>
+  <div><span>New guests</span><b>{{ new_guests }}</b><small>First appointment today</small></div>
+</section>
+<div class="home-floor">
+<section class="home-card"><h2>Next arrivals</h2>
+<p>{{ arrived }} checked in · {{ in_service }} in service · {{ completed }} completed today</p>
+{% if arrivals %}<div class="home-scroll"><table><thead><tr><th>Time</th><th>Guest &amp; service</th><th>Stylist</th><th aria-label="Action"></th></tr></thead><tbody>
+{% for row in arrivals %}<tr><td>{{ row.time }}</td><td><strong>{{ row.name }}</strong><small>{{ row.service|default:"Service unspecified" }}</small></td><td>{{ row.stylist }}</td><td><button type="button" class="btn-ghost" data-check-in="{{ row.id }}">Check in</button></td></tr>{% endfor %}
+</tbody></table></div>{% else %}<p>No upcoming arrivals awaiting check-in today.</p>{% endif %}
+<p id="home-error" role="alert" hidden></p></section>
+<div class="home-side"><section class="home-card home-opening"><h2>Next opening</h2>
+{% if opening %}<strong>{{ opening.label }} · {{ opening.minutes }} min</strong><p>{{ opening.member.display_name }}</p>
+<button type="button" class="btn-grad" id="home-book" data-date="{{ day|date:'Y-m-d' }}" data-member="{{ opening.member.pk }}" data-time="{{ opening.time }}">Book this opening</button>
+{% else %}<p>No rostered opening of 45 minutes or more left today.</p>{% endif %}</section>
+<section class="home-card"><h2>Needs attention</h2>
+<a href="{% url 'webui:daybook' %}?status=booked">{{ to_confirm }} to confirm <span>→</span></a>
+<a href="{% url 'webui:daybook' %}#daybook-waitlist">{{ waitlist }} on today's waitlist <span>→</span></a></section></div>
+</div>
+{% else %}<p>Set up a salon to see its daily figures.</p>{% endif %}
+</div>
+<script defer src="{% static 'webui/home.js' %}?v={{ asset_v }}"></script>
+{% endblock %}
