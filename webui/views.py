@@ -626,6 +626,8 @@ def _day_book_context(request, *, light=False, kit=None):
                 ),
                 Decimal("0"),
             )
+            from bookings.patch_test import appointment_patch_test_flag
+            patch_flag = appointment_patch_test_flag(appt)
             return {
                 "id": appt.pk,
                 "history_url": reverse("webui:daybook_history", args=[appt.pk]),
@@ -691,6 +693,8 @@ def _day_book_context(request, *, light=False, kit=None):
                 "salon_name": salon.name,
                 "appt_notes": appt_notes.get(appt.pk, []),
                 "client_notes": client_notes.get(client.pk, []),
+                "patch_test_flag": patch_flag is not None,
+                "patch_test_label": patch_flag.label if patch_flag else "",
             }
 
         # The roster book's instance layer: an override rules its
@@ -806,6 +810,8 @@ def _day_book_context(request, *, light=False, kit=None):
                         ),
                         "status": raw.status,
                         "sale_state": raw.sale_state,
+                        "patch_test_flag": raw.patch_test_flag,
+                        "patch_test_reason": raw.patch_test_reason,
                         "status_label": _STATUS_LABELS.get(raw.status, raw.status),
                         "top": _pct(start, day_start, day_end),
                         "height": max(

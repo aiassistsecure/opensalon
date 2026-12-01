@@ -454,6 +454,7 @@ class Command(BaseCommand):
                     "processing_minutes": s.processing_minutes,
                     "finishing_minutes": s.finishing_minutes,
                     "active": s.active, "payload": s.payload,
+                    "requires_patch_test": s.requires_patch_test,
                 }
                 for s in services
             ],

@@ -510,7 +510,7 @@ KNOWN_KEYS = {
     "services": {"id", "category_id", "external_id", "name",
                  "description", "service_minutes", "apply_minutes",
                  "processing_minutes", "finishing_minutes", "active",
-                 "payload"},
+                 "payload", "requires_patch_test"},
     "staff_levels": {"id", "salon_id", "name", "sort_order", "active"},
     "service_prices": {"id", "service_id", "staff_level_id", "amount",
                        "is_from", "apply_minutes", "processing_minutes",
@@ -2151,7 +2151,8 @@ def _build_slice1_previews(data):
             "apply_minutes": svc.apply_minutes,
             "processing_minutes": svc.processing_minutes,
             "finishing_minutes": svc.finishing_minutes,
-            "active": svc.active, "payload": svc.payload}
+            "active": svc.active, "payload": svc.payload,
+            "requires_patch_test": svc.requires_patch_test}
     for i, row in enumerate(data["services"]):
         defaults = {
             "name": row["name"],
@@ -2161,7 +2162,8 @@ def _build_slice1_previews(data):
             "apply_minutes": row.get("apply_minutes", 0),
             "processing_minutes": row.get("processing_minutes", 0),
             "finishing_minutes": row.get("finishing_minutes", 0),
-            "active": row["active"]}
+            "active": row["active"],
+            "requires_patch_test": row.get("requires_patch_test", False)}
         if "payload" in row:
             defaults["payload"] = row["payload"]
         key = file_svc_key.get(str(row["id"]))
@@ -3319,7 +3321,8 @@ class Command(BaseCommand):
                 "apply_minutes": svc.apply_minutes,
                 "processing_minutes": svc.processing_minutes,
                 "finishing_minutes": svc.finishing_minutes,
-                "active": svc.active, "payload": svc.payload}
+                "active": svc.active, "payload": svc.payload,
+                "requires_patch_test": svc.requires_patch_test}
             if svc.external_id:
                 svc_part.seed(("ext", svc.external_id), svc, state)
             svc_part.seed(("cat", svc.category_id, svc.name), svc, state)
@@ -3336,6 +3339,7 @@ class Command(BaseCommand):
                 "processing_minutes": row.get("processing_minutes", 0),
                 "finishing_minutes": row.get("finishing_minutes", 0),
                 "active": row["active"],
+                "requires_patch_test": row.get("requires_patch_test", False),
             }
             if "payload" in row:
                 defaults["payload"] = row["payload"]

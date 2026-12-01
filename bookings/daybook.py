@@ -81,6 +81,11 @@ class AppointmentBlock:
     end: datetime
     status: str
     sale_state: str = ""
+    # DF-2 advisory patch-test flag (bookings.patch_test): True
+    # when the service requires a patch test and the client has
+    # none current on the day; reason is "missing"/"expired"/"".
+    patch_test_flag: bool = False
+    patch_test_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -284,6 +289,8 @@ def blocks_for_day(salon, day, appointments=None, *, members=None):
             day_appointments(staff, day_start, day_end)
         )
     appointments = list(appointments)
+    from bookings.patch_test import patch_test_flags_for
+    patch_flags = patch_test_flags_for(appointments)
     sale_states = _sale_states(
         salon, day_start, day_end, {a.client_id for a in appointments}
     )
@@ -303,6 +310,10 @@ def blocks_for_day(salon, day, appointments=None, *, members=None):
             end=appt.end,
             status=appt.status,
             sale_state=_state_for(sale_states, appt),
+            patch_test_flag=appt.pk in patch_flags,
+            patch_test_reason=(
+                patch_flags[appt.pk].reason if appt.pk in patch_flags else ""
+            ),
         ))
     return [
         StaffDayColumn(
