@@ -4040,6 +4040,128 @@ def automations_page(request):
     return render(request, "webui/automations.html", ctx)
 
 
+def _client_fee_history(client_ids):
+    """Per-client history for the fee review queue (NSF-2).
+
+    Real appointment counts only: visits are completed
+    appointments, no-shows are appointments marked no-show, and
+    late cancels are the client's fee review entries of that
+    type (the records that proved a cancellation landed inside
+    the policy cutoff). Nothing is estimated or invented.
+    """
+    from checkout.models import FeeReviewEntry
+
+    history = {
+        cid: {"visits": 0, "no_shows": 0, "late_cancels": 0}
+        for cid in client_ids
+    }
+    if not client_ids:
+        return history
+    for row in (
+        Appointment.objects.filter(client_id__in=client_ids)
+        .values("client_id")
+        .annotate(
+            visits=Count("id", filter=Q(status=Appointment.Status.COMPLETED)),
+            no_shows=Count("id", filter=Q(status=Appointment.Status.NO_SHOW)),
+        )
+    ):
+        history[row["client_id"]]["visits"] = row["visits"]
+        history[row["client_id"]]["no_shows"] = row["no_shows"]
+    for row in (
+        FeeReviewEntry.objects.filter(
+            client_id__in=client_ids,
+            fee_type=FeeReviewEntry.FeeType.LATE_CANCEL,
+        )
+        .values("client_id")
+        .annotate(n=Count("id"))
+    ):
+        history[row["client_id"]]["late_cancels"] = row["n"]
+    return history
+
+
+def fee_review_queue(request):
+    """Fee review queue (NSF-2): pending no-show / late-cancel
+    fee proposals from NSF-1, each with the client's history
+    attached, for a human approve / waive / reduce decision.
+
+    A decision only records itself on the entry (status,
+    final_amount, decided_at, decided_by) — it NEVER charges
+    anything; no charging code path exists here.
+    """
+    salon = _first_salon()
+    rows = []
+    if salon is not None:
+        from checkout.models import FeeReviewEntry
+
+        entries = list(
+            FeeReviewEntry.objects.filter(
+                salon=salon, status=FeeReviewEntry.Status.PENDING
+            )
+            .select_related("client", "appointment__service",
+                            "appointment__staff_member")
+            .order_by("-created_at", "-id")
+        )
+        history = _client_fee_history([e.client_id for e in entries])
+        rows = [
+            {"entry": e, "history": history.get(e.client_id, {})}
+            for e in entries
+        ]
+    context = {
+        "nav_key": "fee_review",
+        "salon": salon,
+        "rows": rows,
+        "notice": request.GET.get("notice", ""),
+    }
+    return render(request, "webui/fee_review.html", context)
+
+
+@require_POST
+def fee_review_decide(request, entry_id):
+    """Record one fee decision: approve, waive, or reduce.
+
+    Mutates only the entry's decision fields. A reduce must be
+    a valid amount between zero and the proposed amount;
+    anything else leaves the entry pending, undecided.
+    """
+    from checkout.models import FeeReviewEntry
+
+    salon = _first_salon()
+    entry = (
+        FeeReviewEntry.objects.filter(
+            pk=entry_id, salon=salon, status=FeeReviewEntry.Status.PENDING
+        ).first()
+        if salon is not None
+        else None
+    )
+    if entry is None:
+        return HttpResponseNotFound("No pending fee review entry.")
+    action = request.POST.get("action", "")
+    if action == "approve":
+        entry.status = FeeReviewEntry.Status.APPROVED
+        entry.final_amount = entry.proposed_amount
+    elif action == "waive":
+        entry.status = FeeReviewEntry.Status.WAIVED
+        entry.final_amount = Decimal("0.00")
+    elif action == "reduce":
+        try:
+            amount = Decimal(request.POST.get("final_amount", "")).quantize(
+                Decimal("0.01"))
+        except (InvalidOperation, ValueError):
+            return redirect(reverse("webui:fee_review") + "?notice=invalid-amount")
+        if amount < 0 or amount > entry.proposed_amount:
+            return redirect(reverse("webui:fee_review") + "?notice=invalid-amount")
+        entry.status = FeeReviewEntry.Status.REDUCED
+        entry.final_amount = amount
+    else:
+        return redirect(reverse("webui:fee_review") + "?notice=invalid-action")
+    member = current_member(request)
+    entry.decided_by = member.display_name if member is not None else "Desk"
+    entry.decided_at = timezone.now()
+    entry.save(update_fields=[
+        "status", "final_amount", "decided_by", "decided_at", "updated_at"])
+    return redirect(reverse("webui:fee_review") + f"?notice={entry.status}")
+
+
 def settings_page(request):
     """Settings — the salon's own profile, plus the state of
     the box it runs on.
