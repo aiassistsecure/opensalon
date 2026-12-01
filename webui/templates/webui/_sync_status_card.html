@@ -1,0 +1,11 @@
+<section class="sync-card" aria-label="Sync status">
+  <div class="sync-card-k">Sync status</div>
+  {% if sync_status.has_snapshot %}
+  <div class="sync-card-v">Last snapshot: {{ sync_status.last_snapshot_label }}</div>
+  <div class="sync-card-s">Snapshot #{{ sync_status.snapshot_seq }}</div>
+  {% else %}
+  <div class="sync-card-v">No snapshot yet</div>
+  <div class="sync-card-s">Snapshot —</div>
+  {% endif %}
+  <div class="sync-card-s">Booking door: {{ sync_status.door_label }}{% if sync_status.door_reason %} — {{ sync_status.door_reason }}{% endif %}</div>
+</section>

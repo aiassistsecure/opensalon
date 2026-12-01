@@ -747,6 +747,12 @@ body.page-light .foot { color: #a2987d; }
 .page-light .kpi-v { font-family: var(--font-d); font-weight: 800; font-size: 21px; color: #1d2530; margin-top: 1px; }
 .page-light .kpi-s { font-size: 11px; color: #8a826f; margin-top: 1px; }
 
+/* SYNC-3 sync status card */
+.sync-card { background: #fff; border: 1px solid #e6ddc6; border-radius: 14px; padding: 10px 16px; margin: 10px 0; box-shadow: 0 3px 12px rgba(96, 76, 24, .06); }
+.sync-card-k { font-size: 10px; letter-spacing: .11em; text-transform: uppercase; color: #a2987d; font-weight: 700; }
+.sync-card-v { font-weight: 700; font-size: 15px; color: #1d2530; margin-top: 2px; }
+.sync-card-s { font-size: 11px; color: #8a826f; margin-top: 1px; }
+
 /* filter row on ivory */
 .page-light .chips-label { color: #7d7663; }
 .page-light .fchip { background: #fff; border-color: #e6ddc6; color: #1d2530; box-shadow: 0 2px 7px rgba(96, 76, 24, .05); }
