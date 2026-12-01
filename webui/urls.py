@@ -66,6 +66,12 @@ urlpatterns = [
         views.automations_send,
         name="automations_send",
     ),
+    path("fee-review/", views.fee_review_queue, name="fee_review"),
+    path(
+        "fee-review/<int:entry_id>/decide/",
+        views.fee_review_decide,
+        name="fee_review_decide",
+    ),
     path("settings/", views.settings_page, name="settings"),
     path("settings/save/", views.settings_save, name="settings_save"),
     path("book/", views.book_page, name="book"),

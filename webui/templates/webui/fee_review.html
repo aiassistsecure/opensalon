@@ -1,0 +1,57 @@
+{% extends "webui/base.html" %}
+{% block title %}Fee Review{% endblock %}
+{% block body_class %}page-light{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1 class="page-title">Fee Review</h1>
+    <p class="page-subtitle">Proposed no-show and late-cancel fees — a person decides each one. Deciding records the decision only; nothing is charged here.</p>
+  </div>
+</section>
+
+{% if notice %}<p class="page-msg" role="status">{% if notice == "invalid-amount" %}That reduced amount was not valid — the fee is still pending.{% elif notice == "invalid-action" %}That action was not recognised — the fee is still pending.{% else %}Fee {{ notice }}.{% endif %}</p>{% endif %}
+
+{% if rows %}
+<table class="price-table">
+  <thead>
+    <tr>
+      <th>Client</th>
+      <th>Fee</th>
+      <th>Appointment</th>
+      <th>Service total</th>
+      <th>Proposed</th>
+      <th>Client history</th>
+      <th>Decision</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    {% with e=row.entry h=row.history %}
+    <tr>
+      <td>{{ e.client }}</td>
+      <td>{{ e.get_fee_type_display }}</td>
+      <td>{{ e.appointment.start|date:"D, M j · g:i A" }}{% if e.appointment.service %} — {{ e.appointment.service.name }}{% endif %}{% if e.appointment.staff_member %} with {{ e.appointment.staff_member }}{% endif %}</td>
+      <td>${{ e.service_total }}</td>
+      <td>${{ e.proposed_amount }}</td>
+      <td>{{ h.visits }} visit{{ h.visits|pluralize }} · {{ h.no_shows }} no-show{{ h.no_shows|pluralize }} · {{ h.late_cancels }} late cancel{{ h.late_cancels|pluralize }}</td>
+      <td>
+        <form method="post" action="{% url 'webui:fee_review_decide' e.pk %}">
+          {% csrf_token %}
+          <button type="submit" name="action" value="approve">Approve ${{ e.proposed_amount }}</button>
+          <button type="submit" name="action" value="waive">Waive</button>
+          <label>Reduce to $<input type="number" name="final_amount" min="0" max="{{ e.proposed_amount }}" step="0.01" inputmode="decimal"></label>
+          <button type="submit" name="action" value="reduce">Reduce</button>
+        </form>
+      </td>
+    </tr>
+    {% endwith %}
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty-card">
+  <h2 class="empty-title">No fees waiting for review</h2>
+  <p>When a no-show or late cancellation proposes a fee under the salon's policy, it appears here for a decision.</p>
+</div>
+{% endif %}
+{% endblock %}
