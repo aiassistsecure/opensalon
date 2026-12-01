@@ -439,3 +439,27 @@ class StandingSeries(StrictConstraints):
             f"{self.client} — {self.get_cadence_display()} "
             f"{self.get_weekday_display()} {self.start_time}"
         )
+
+
+class RewindRestoreRequest(models.Model):
+    """A confirmed intent to restore the day book to a past moment (RW-1).
+
+    The restore-confirm stub records intent only: creating this
+    row performs NO restore and mutates no appointment. Restoring
+    itself is out of scope. This is operator/system state, not
+    salon-entered data, so it is deliberately NOT part of the
+    salon_data export (precedent: SignedLinkToken).
+    """
+
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="rewind_restore_requests"
+    )
+    day = models.DateField()
+    as_of = models.DateTimeField()
+    requested_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-requested_at"]
+
+    def __str__(self):
+        return f"Restore intent for {self.day} as of {self.as_of} (not performed)"
