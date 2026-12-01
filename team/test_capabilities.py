@@ -206,6 +206,41 @@ class CapabilityEditingTests(TestCase):
             ).enabled
         )
 
+    def test_set_member_services_survives_a_missed_read_of_an_existing_row(self):
+        # Live failure, Mint go-live 2026-12-01: the writer's
+        # first read missed a row that existed, its create hit
+        # the constraint guard's IntegrityError, and inside
+        # update_or_create's atomic block that error poisoned
+        # the request on NEDB (TransactionManagementError on
+        # the retry read). The writer must re-read the row and
+        # update it instead of dying.
+        from unittest import mock
+
+        from django.db.models.query import QuerySet
+
+        from team.capabilities import set_member_services
+
+        StaffService.objects.create(
+            staff_member=self.bea, service=self.cut, enabled=True
+        )
+        real_get = QuerySet.get
+        state = {"missed": False}
+
+        def flaky_get(qs, *args, **kwargs):
+            if qs.model is StaffService and not state["missed"]:
+                state["missed"] = True
+                raise StaffService.DoesNotExist()
+            return real_get(qs, *args, **kwargs)
+
+        with mock.patch.object(QuerySet, "get", flaky_get):
+            set_member_services(self.bea, set())
+        self.assertTrue(state["missed"])
+        self.assertFalse(
+            StaffService.objects.get(
+                staff_member=self.bea, service=self.cut
+            ).enabled
+        )
+
     def test_copy_member_services_mirrors_the_effective_set(self):
         from team.capabilities import copy_member_services
 
