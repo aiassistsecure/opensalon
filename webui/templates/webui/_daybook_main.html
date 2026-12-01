@@ -1,6 +1,7 @@
 <div class="book-layout" data-date="{{ day|date:'Y-m-d' }}" data-fragment="{% url 'webui:daybook_fragment' %}" data-move="{% url 'webui:daybook_move' %}" data-resize="{% url 'webui:daybook_resize' %}" data-status="{% url 'webui:daybook_status' %}" data-apply="{% url 'webui:daybook_apply' %}" data-price="{% url 'webui:daybook_price' %}" data-note="{% url 'webui:daybook_note' %}" data-checkout-url="{% url 'webui:daybook_checkout' %}" data-gift-card="{% url 'webui:daybook_gift_card' %}" data-receipt-email="{% url 'webui:daybook_receipt_email' %}" data-products="{% url 'webui:daybook_products' %}" data-break="{% url 'webui:daybook_break' %}" data-break-remove="{% url 'webui:daybook_break_remove' %}">{% csrf_token %}
   <div id="dbNotice" class="db-notice hidden" role="alert"></div>
   <div class="book-main">
+    <div class="daybook-toolbar">
     <section class="day-head">
       <div class="day-title-wrap">
         <h1 class="day-title">{{ day|date:"l" }}</h1>
@@ -53,6 +54,7 @@
         </form>
       </div>
     </section>
+    </div>
 
     {% if defer_till %}
     <small data-till-pending role="status">Loading checkout colors… <a href="?date={{ day|date:'Y-m-d' }}&amp;till=full{% if cat_filter %}&amp;cat={{ cat_filter|urlencode }}{% endif %}{% if status_filter %}&amp;status={{ status_filter|urlencode }}{% endif %}">Load with full details</a></small>

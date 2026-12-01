@@ -2044,10 +2044,19 @@ body.page-daybook .day-head .kpis {
 }
 body.page-daybook .day-head .kpi { min-width: 0; padding: 8px 10px; }
 @container schedule (min-width: 1180px) {
-  .page-daybook .day-head {
-    grid-template-columns: 17rem minmax(16rem, .48fr) minmax(37rem, 1fr);
-    grid-template-areas: "date week metrics";
+  .daybook-toolbar {
+    display: grid;
+    grid-template-columns: 17rem minmax(16rem, .5fr) minmax(37rem, 1fr);
+    grid-template-areas: "date week metrics" "date team filters";
+    align-items: center;
+    gap: 6px 12px;
+    padding: 5px 0 10px;
   }
+  .page-daybook .day-head, .page-daybook .filterbar { display: contents; }
+  .daybook-toolbar .chips { grid-area: team; min-width: 0; scrollbar-width: thin; }
+  .daybook-toolbar .chips::-webkit-scrollbar { display: block; height: 4px; }
+  .daybook-toolbar .filter-right { grid-area: filters; margin: 0; justify-content: flex-end; }
+  .daybook-toolbar .day-title-wrap { align-self: center; }
 }
 @container schedule (max-width: 600px) {
   .page-daybook .day-head {
