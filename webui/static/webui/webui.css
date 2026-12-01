@@ -1920,7 +1920,15 @@ body.side-collapsed .account-card { display: none; }
   flex-direction: column;
   padding: 16px 18px;
 }
-#checkoutModal .book-card-head { margin-bottom: 10px; }
+#checkoutModal .book-card-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  flex-shrink: 0;
+  background: inherit;
+  margin-bottom: 10px;
+}
+#checkoutModal #coClose { min-height: 40px; padding-inline: 16px; }
 .co-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
