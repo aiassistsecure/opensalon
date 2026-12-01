@@ -21,7 +21,8 @@ DEFAULT_THEME = {
     "ground": "#050914",  # deep navy
 }
 
-_ASSET_FILES = ("webui/webui.css", "webui/webui.js", "webui/shadow.js")
+_ASSET_FILES = ("webui/webui.css", "webui/webui.js", "webui/shadow.js",
+                "webui/daybook-resizer.js")
 _asset_cache = {}
 
 

@@ -64,6 +64,7 @@ class ShellTests(WebuiTestBase):
         self.assertTrue(version)
         self.assertContains(response, f"webui.css?v={version}")
         self.assertContains(response, f"webui.js?v={version}")
+        self.assertContains(response, f"daybook-resizer.js?v={version}")
 
 
 class DayBookTests(WebuiTestBase):
@@ -73,6 +74,13 @@ class DayBookTests(WebuiTestBase):
         self.assertContains(response, "Level 6")
         self.assertContains(response, "0 visits")
         self.assertContains(response, "No appointments on the book")
+
+    def test_full_day_and_navigation_fragment_include_schedule_resize_handle(self):
+        for route in ("webui:daybook", "webui:daybook_fragment"):
+            with self.subTest(route=route):
+                response = self.client.get(reverse(route), {"date": "2026-11-02"})
+                self.assertContains(response, '<daybook-resizer role="separator" tabindex="0"')
+                self.assertContains(response, 'aria-controls="bookscroll" aria-label="Schedule height"')
 
     def test_grid_carries_its_window_for_the_empty_space_gesture(self):
         # The empty-space booking gesture reads the day's window

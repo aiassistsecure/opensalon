@@ -78,6 +78,9 @@
           {% if now_top != None %}<div class="nowline" style="top:{{ now_top }}%"><span class="now-pill">{{ now_label }}</span></div>{% endif %}
         </div>
       </div>
+      <daybook-resizer role="separator" tabindex="0" aria-orientation="horizontal"
+        aria-controls="bookscroll" aria-label="Schedule height" aria-valuemin="320"
+        title="Drag to resize the schedule, or use the up and down arrow keys"></daybook-resizer>
       {% if not has_blocks %}<div class="empty-card"><div class="empty-title">No appointments on the book</div><p class="empty-sub">Nothing is booked for this day{% if cat_filter or status_filter %} with the current filters{% endif %}.</p></div>{% endif %}
     </section>
 
