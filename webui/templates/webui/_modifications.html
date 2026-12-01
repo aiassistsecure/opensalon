@@ -3,7 +3,7 @@
   <label>Destination <input type="date" id="move-date"></label>
   <button type="button" class="btn-ghost" id="move-discard">Discard move</button>
 </aside>
-<dialog id="modify-dialog" class="book-card" data-url="{% url 'webui:appointment_modifications' %}" aria-labelledby="modify-title">
+<dialog id="modify-dialog" class="book-card" data-url="{% url 'webui:appointment_modifications' %}" data-can-edit="{% if user.is_staff and perms.bookings.change_appointment %}1{% else %}0{% endif %}" aria-labelledby="modify-title">
   <h2 id="modify-title">Modifications</h2>
   <p id="modify-summary"></p>
   <div id="modify-menu">
@@ -11,6 +11,7 @@
     <button type="button" class="btn-ghost" data-choice="move">Move to another date</button>
     <button type="button" class="btn-ghost" data-choice="cancel">Cancel appointment</button>
   </div>
+  <a id="modify-login" class="btn-ghost" href="{% url 'admin:login' %}" hidden>Sign in as an administrator</a>
   <form id="modify-form" hidden>
     <div id="modify-fields" class="book-grid book-field">
       <label>Date<input required type="date" name="date"></label>
