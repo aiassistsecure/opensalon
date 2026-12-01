@@ -5,7 +5,9 @@ Backend only, read-only. Built ON TOP of
 pay are that service's alone; this module never recomputes
 them. One row per staff member in the service's ``by_staff``,
 with the stylist's effective rates (their own override, else
-the salon's) on every row so a single row stands alone. ``goal_met`` renders as ``yes`` / ``no`` and is
+the salon's) on every row so a single row stands alone.
+``tips`` is the stylist's pass-through tip total for the
+period and ``total_due`` is pay plus tips. ``goal_met`` renders as ``yes`` / ``no`` and is
 blank when the stylist had no tracked days (goal not
 measurable); ``flags`` are joined with ``;``. Empty
 salon/range = header alone. Lines end "\\n".
@@ -27,7 +29,7 @@ PAYROLL_REPORT_EXPORT_FIELDNAMES = [
     "daily_service_goal", "days_worked", "period_goal", "service_revenue",
     "goal_met", "basis", "actual_minutes", "unpaid_break_minutes",
     "paid_work_minutes", "paid_hours", "commission_rate",
-    "fallback_hourly_rate", "pay_amount", "flags",
+    "fallback_hourly_rate", "pay_amount", "tips", "total_due", "flags",
 ]
 
 

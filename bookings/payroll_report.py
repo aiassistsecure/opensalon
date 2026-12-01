@@ -54,6 +54,17 @@ reported separately as ``unattributed_service_revenue`` so it
 is visible rather than dropped. Dates are inclusive local
 dates in the salon timezone; ``None`` salon/date or a reversed
 range returns an empty report, as in payroll_feed.
+
+Tips ride along as their own column (Mark's rule: tips pass
+through to the stylist and belong in every payroll run).
+They come from :func:`insights.staff_tips.tips_by_staff` —
+each completed sale's recorded tip split across the stylists
+who performed its services, by their share of the sale's
+service credit — and are added on top of the goal-gated pay
+as ``total_due``. Tips never count toward the goal, the
+commission base, or revenue: they are the guest's money for
+the stylist, passed through whole. Tips no stylist could be
+attributed are reported as ``unattributed_tips``.
 """
 from dataclasses import dataclass, field
 from decimal import Decimal, ROUND_HALF_UP
@@ -61,6 +72,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from bookings.availability import _tz
 from bookings.payroll_feed import payroll_feed
 from insights.staff_revenue import revenue_by_staff
+from insights.staff_tips import tips_by_staff
 from saloncore.models import Salon
 from team.attendance_summary import _as_date, attendance_summary
 from team.models import StaffMember
@@ -96,6 +108,19 @@ def _default_goal():
     return StaffMember._meta.get_field("daily_service_goal").default
 
 
+def _member_goal(member):
+    """The member's daily goal, a missing value read as the default.
+
+    Rows written before ``daily_service_goal`` existed read
+    back as None from schemaless NEDB — the same read-back law
+    as ``checkout.models._recorded_discount``. A missing goal
+    is the house default, never a crash in the goal test.
+    """
+    if member is not None and member.daily_service_goal is not None:
+        return member.daily_service_goal
+    return _default_goal()
+
+
 @dataclass(frozen=True)
 class StaffPayrollReportRow:
     staff_member_id: int = None
@@ -113,7 +138,13 @@ class StaffPayrollReportRow:
     commission_rate: Decimal = Decimal("0.43")
     fallback_hourly_rate: Decimal = Decimal("15.00")
     pay_amount: Decimal = _ZERO
+    tips: Decimal = _ZERO
     flags: tuple = ()
+
+    @property
+    def total_due(self):
+        """Pay plus tips — what the stylist actually takes home."""
+        return self.pay_amount + self.tips
 
     def as_dict(self):
         return {
@@ -132,6 +163,8 @@ class StaffPayrollReportRow:
             "commission_rate": str(self.commission_rate),
             "fallback_hourly_rate": str(self.fallback_hourly_rate),
             "pay_amount": str(self.pay_amount),
+            "tips": str(self.tips),
+            "total_due": str(self.total_due),
             "flags": list(self.flags),
         }
 
@@ -144,11 +177,16 @@ class PayrollReport:
     commission_rate: Decimal = Decimal("0.43")
     fallback_hourly_rate: Decimal = Decimal("15.00")
     unattributed_service_revenue: Decimal = _ZERO
+    unattributed_tips: Decimal = _ZERO
     by_staff: tuple = field(default_factory=tuple)
 
     staff_count = property(lambda self: len(self.by_staff))
     total_pay = property(
         lambda self: sum((row.pay_amount for row in self.by_staff), _ZERO))
+    total_tips = property(
+        lambda self: sum((row.tips for row in self.by_staff), _ZERO))
+    total_due = property(
+        lambda self: sum((row.total_due for row in self.by_staff), _ZERO))
     total_service_revenue = property(
         lambda self: sum(
             (row.service_revenue for row in self.by_staff), _ZERO))
@@ -161,6 +199,9 @@ class PayrollReport:
             "fallback_hourly_rate": str(self.fallback_hourly_rate),
             "unattributed_service_revenue": str(
                 self.unattributed_service_revenue),
+            "unattributed_tips": str(self.unattributed_tips),
+            "total_tips": str(self.total_tips),
+            "total_due": str(self.total_due),
             "staff_count": self.staff_count,
             "total_service_revenue": str(self.total_service_revenue),
             "total_pay": str(self.total_pay),
@@ -183,9 +224,18 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
     }
     if salon is None or start_date is None:
         return PayrollReport(salon=salon, **rates)
+    # The salon row can predate the payroll fields too (same
+    # NEDB read-back law): a missing salon rate reads as the
+    # field default, exactly as the empty-report path above.
     rates = {
-        "commission_rate": salon.payroll_commission_rate,
-        "fallback_hourly_rate": salon.payroll_fallback_hourly_rate,
+        "commission_rate": (
+            salon.payroll_commission_rate
+            if salon.payroll_commission_rate is not None
+            else _default("payroll_commission_rate")),
+        "fallback_hourly_rate": (
+            salon.payroll_fallback_hourly_rate
+            if salon.payroll_fallback_hourly_rate is not None
+            else _default("payroll_fallback_hourly_rate")),
     }
     tz = _tz(salon)
     first = _as_date(start_date, tz)
@@ -220,7 +270,18 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
         names.setdefault(row.staff.pk, row.display_name)
         revenue_by_pk[row.staff.pk] = row.service_revenue
 
-    pks = set(feed_by_pk) | set(days_by_pk) | set(revenue_by_pk)
+    tips_by_pk, unattributed_tips = {}, _ZERO
+    for tip_row in tips_by_staff(salon, first, last):
+        if tip_row.staff is None:
+            if scope_pk is None:
+                unattributed_tips = tip_row.tips
+            continue
+        if scope_pk is not None and tip_row.staff.pk != scope_pk:
+            continue
+        names.setdefault(tip_row.staff.pk, tip_row.display_name)
+        tips_by_pk[tip_row.staff.pk] = tip_row.tips
+
+    pks = set(feed_by_pk) | set(days_by_pk) | set(revenue_by_pk) | set(tips_by_pk)
     if scope_pk is not None:
         pks &= {scope_pk}
     members = {
@@ -236,8 +297,7 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
     rows = []
     for pk in sorted(pks, key=lambda pk: (names.get(pk, ""), pk)):
         member = members.get(pk)
-        goal = (member.daily_service_goal if member is not None
-                else _default_goal())
+        goal = _member_goal(member)
         feed_row = feed_by_pk.get(pk)
         actual = feed_row.actual_minutes if feed_row else 0
         unpaid = feed_row.unpaid_minutes if feed_row else 0
@@ -287,9 +347,11 @@ def payroll_report(salon, start_date, end_date=None, *, staff_member=None):
             paid_hours=_money(Decimal(paid_work_minutes) / 60),
             commission_rate=commission_rate,
             fallback_hourly_rate=fallback_rate,
-            pay_amount=pay, flags=tuple(flags),
+            pay_amount=pay, tips=_money(tips_by_pk.get(pk, _ZERO)),
+            flags=tuple(flags),
         ))
     return PayrollReport(
         salon=salon, start_date=first, end_date=last,
         unattributed_service_revenue=_money(unattributed),
+        unattributed_tips=_money(unattributed_tips),
         by_staff=tuple(rows), **rates)

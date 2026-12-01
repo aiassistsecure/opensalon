@@ -62,6 +62,7 @@ def build_receipt(sale):
                 for item in sale.items.all()
             ],
             "total": sale.total,
+            "tip_amount": sale.tip,
             "tender": [
                 {
                     "method": payment.method,
@@ -87,6 +88,11 @@ def render_receipt_text(receipt):
     if discount_total > 0:
         lines.append(f"Discount: -{discount_total}")
     lines.append(f"Total: {receipt.total}")
+    # Receipts issued before the tip field existed read back
+    # None on schemaless NEDB — a missing tip is no tip.
+    tip = receipt.tip_amount or Decimal("0.00")
+    if tip > 0:
+        lines.append(f"Tip: {tip}")
     for tender in receipt.tender:
         lines.append(f"Paid ({tender['method']}): {tender['amount']}")
     lines.append("")

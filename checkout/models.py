@@ -24,6 +24,16 @@ def _recorded_discount(value):
     return Decimal("0.00") if value is None else value
 
 
+def _recorded_tip(value):
+    """A recorded tip amount, with a missing value read as none.
+
+    Same NEDB read-back law as ``_recorded_discount``: rows
+    written before the tip field existed come back with
+    ``tip_amount`` as None. A missing tip is no tip.
+    """
+    return Decimal("0.00") if value is None else value
+
+
 class Sale(StrictConstraints):
     """A single checkout sale for a salon.
 
@@ -38,6 +48,14 @@ class Sale(StrictConstraints):
     ``discount_total`` is every recorded discount, and ``total``
     — the amount to settle — is ``subtotal - discount_total``.
     A discount amount is never negative (enforced below).
+
+    A sale may also carry a ``tip_amount``: money the guest
+    added for the stylist(s), recorded at the till. A tip is
+    never salon revenue — ``total`` excludes it, so revenue
+    reporting never inflates — but it IS part of what the
+    guest pays: settlement charges ``total`` plus the tip,
+    and payroll passes the tip through to the stylists who
+    performed the sale's services. A tip is never negative.
     """
 
     class Status(models.TextChoices):
@@ -61,6 +79,9 @@ class Sale(StrictConstraints):
     discount_amount = models.DecimalField(
         max_digits=10, decimal_places=2, default=Decimal("0.00")
     )
+    tip_amount = models.DecimalField(
+        max_digits=10, decimal_places=2, default=Decimal("0.00")
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     completed_at = models.DateTimeField(null=True, blank=True)
     voided_at = models.DateTimeField(null=True, blank=True)
@@ -72,6 +93,10 @@ class Sale(StrictConstraints):
             models.CheckConstraint(
                 condition=models.Q(discount_amount__gte=0),
                 name="sale_discount_amount_nonnegative",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(tip_amount__gte=0),
+                name="sale_tip_amount_nonnegative",
             )
         ]
 
@@ -111,6 +136,16 @@ class Sale(StrictConstraints):
         return sum(
             (item.line_total for item in self.items.all()), Decimal("0.00")
         ) - _recorded_discount(self.discount_amount)
+
+    @property
+    def tip(self):
+        """The recorded tip, with a missing value read as none."""
+        return _recorded_tip(self.tip_amount)
+
+    @property
+    def settlement_total(self):
+        """What the guest actually pays: ``total`` plus the tip."""
+        return self.total + self.tip
 
 
 class SaleItem(StrictConstraints):
@@ -386,6 +421,9 @@ class Receipt(models.Model):
     # with money stored as strings to preserve exact decimal values.
     lines = models.JSONField(default=list, blank=True)
     total = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    # The sale's tip at issue time (the guest's money for the
+    # stylist — part of what was paid, never part of ``total``).
+    tip_amount = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
     # Each tender: {method, amount, status} as strings.
     tender = models.JSONField(default=list, blank=True)
     recipient_email = models.EmailField(blank=True)
