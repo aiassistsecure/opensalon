@@ -2,10 +2,12 @@ from django.contrib import admin
 
 from saloncore.models import (
     PriceChange,
+    Resource,
     Salon,
     Service,
     ServiceCategory,
     ServicePrice,
+    ServiceResourceRequirement,
     StaffLevel,
 )
 
@@ -84,3 +86,18 @@ class PriceChangeAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(Resource)
+class ResourceAdmin(admin.ModelAdmin):
+    list_display = ("name", "salon", "kind", "capacity", "active")
+    search_fields = ("name", "salon__name")
+    list_filter = ("active", "kind", "salon")
+    list_editable = ("capacity", "active")
+
+
+@admin.register(ServiceResourceRequirement)
+class ServiceResourceRequirementAdmin(admin.ModelAdmin):
+    list_display = ("service", "resource", "quantity")
+    search_fields = ("service__name", "resource__name")
+    list_filter = ("resource",)

@@ -43,6 +43,13 @@ fully export. This is part 1 of that test — the core records only:
 - saloncore: Salon, ServiceCategory, Service, StaffLevel, ServicePrice
   (StaffLevel is included because ServicePrice rows reference it;
   without levels an exported price cannot be interpreted.)
+- saloncore: Resource and ServiceResourceRequirement (RES-1:
+  bookable chairs/rooms/equipment and what each service needs).
+  Requirement rows carry the service reference as both the
+  internal ``service_id`` and the service's ``service_external_id``,
+  plus the resource's internal ``resource_id`` and its
+  ``resource_name`` (resources have no external id; the name is
+  their identity within their salon).
 - clients: Client (including the ``sms_opt_in`` / ``email_opt_in``
   flags) and ClientNote (persistent client record notes).
 - team: StaffMember (including the ``online_bookable`` toggle
@@ -206,10 +213,12 @@ from clients.models import (
 from messaging.models import Campaign, CampaignSend, ReminderSend
 from saloncore.models import (
     PriceChange,
+    Resource,
     Salon,
     Service,
     ServiceCategory,
     ServicePrice,
+    ServiceResourceRequirement,
     StaffLevel,
 )
 from team.models import (
@@ -327,6 +336,9 @@ class Command(BaseCommand):
         service_ids = list(services.values_list("id", flat=True))
         levels = StaffLevel.objects.filter(salon_id__in=salon_ids)
         prices = ServicePrice.objects.filter(service_id__in=service_ids)
+        resources = Resource.objects.filter(salon_id__in=salon_ids)
+        resource_requirements = ServiceResourceRequirement.objects.filter(
+            service_id__in=service_ids).select_related("resource", "service")
         price_ids = list(prices.values_list("id", flat=True))
         price_changes = PriceChange.objects.filter(
             service_price_id__in=price_ids).select_related(
@@ -463,6 +475,24 @@ class Command(BaseCommand):
                     "active": p.active,
                 }
                 for p in prices
+            ],
+            "resources": [
+                {
+                    "id": r.id, "salon_id": r.salon_id, "name": r.name,
+                    "kind": r.kind, "capacity": r.capacity,
+                    "active": r.active,
+                }
+                for r in resources
+            ],
+            "service_resource_requirements": [
+                {
+                    "id": req.id, "service_id": req.service_id,
+                    "service_external_id": req.service.external_id,
+                    "resource_id": req.resource_id,
+                    "resource_name": req.resource.name,
+                    "quantity": req.quantity,
+                }
+                for req in resource_requirements
             ],
             "clients": [
                 {

@@ -1007,7 +1007,8 @@ class ImportSalonDataDryRunTests(TestCase):
         self.assert_all_zero()
         self.assertEqual(set(reports), {
             "salons", "service_categories", "services", "staff_levels",
-            "service_prices", "clients", "client_notes", "staff_members",
+            "service_prices", "resources", "service_resource_requirements",
+            "clients", "client_notes", "staff_members",
             "staff_services",
             "appointments", "appointment_notes", "products",
             "roster_patterns", "shift_overrides", "sales",

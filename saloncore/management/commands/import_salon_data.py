@@ -448,10 +448,12 @@ from messaging.models import Campaign, CampaignSend, ReminderSend
 from saloncore.dry_run import build_dry_run_reports
 from saloncore.models import (
     PriceChange,
+    Resource,
     Salon,
     Service,
     ServiceCategory,
     ServicePrice,
+    ServiceResourceRequirement,
     StaffLevel,
 )
 from team.models import (
@@ -465,7 +467,8 @@ from team.models import (
 
 SECTIONS = (
     "salons", "service_categories", "services", "staff_levels",
-    "service_prices", "clients", "client_notes", "staff_members",
+    "service_prices", "resources", "service_resource_requirements",
+    "clients", "client_notes", "staff_members",
     "staff_services",
     "appointments", "appointment_notes", "products",
     "roster_patterns", "shift_overrides",
@@ -491,7 +494,8 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
                      "client_packages", "package_redemptions",
                      "membership_templates", "client_memberships",
                      "form_templates", "form_submissions",
-                     "patch_test_records", "standing_series")
+                     "patch_test_records", "resources",
+                     "service_resource_requirements", "standing_series")
 
 # Every key the exporter emits (hence the importer may consume) per
 # section. Any other key in a record is unknown (TF-11).
@@ -511,6 +515,10 @@ KNOWN_KEYS = {
     "service_prices": {"id", "service_id", "staff_level_id", "amount",
                        "is_from", "apply_minutes", "processing_minutes",
                        "finishing_minutes", "active"},
+    "resources": {"id", "salon_id", "name", "kind", "capacity", "active"},
+    "service_resource_requirements": {
+        "id", "service_id", "service_external_id", "resource_id",
+        "resource_name", "quantity"},
     "clients": {"id", "salon_id", "external_id", "first_name",
                 "last_name", "email", "phone", "sms_opt_in",
                 "email_opt_in", "active", "created_at", "payload"},
@@ -688,6 +696,7 @@ BOOL_FIELDS = {
     "services": ("active",),
     "staff_levels": ("active",),
     "service_prices": ("is_from", "active"),
+    "resources": ("active",),
     "clients": ("active",),
     "staff_members": ("online_bookable", "active"),
     "staff_services": ("enabled",),
@@ -748,6 +757,9 @@ _ID_FIELDS = {
     "services": ("id", "category_id", "external_id"),
     "staff_levels": ("id", "salon_id"),
     "service_prices": ("id", "service_id", "staff_level_id"),
+    "resources": ("id", "salon_id"),
+    "service_resource_requirements": (
+        "id", "service_id", "service_external_id", "resource_id"),
     "clients": ("id", "salon_id", "external_id"),
     "client_notes": ("id", "client_id"),
     "staff_members": ("id", "salon_id", "staff_level_id",
@@ -868,6 +880,8 @@ _EXTERNAL_ID_LIMITS = {
         Client._meta.get_field("external_id").max_length,
     ("patch_test_records", "client_external_id"):
         Client._meta.get_field("external_id").max_length,
+    ("service_resource_requirements", "service_external_id"):
+        Service._meta.get_field("external_id").max_length,
     ("standing_series", "client_external_id"):
         Client._meta.get_field("external_id").max_length,
     ("standing_series", "staff_member_external_id"):
@@ -1108,6 +1122,9 @@ def _validate(data):
         "services": ("id", "category_id", "name", "service_minutes"),
         "staff_levels": ("id", "salon_id", "name"),
         "service_prices": ("service_id", "staff_level_id", "amount"),
+        "resources": ("id", "salon_id", "name"),
+        "service_resource_requirements": (
+            "id", "service_id", "resource_id", "quantity"),
         "clients": ("id", "salon_id", "first_name", "last_name"),
         "client_notes": ("client_id", "body"),
         "staff_members": ("id", "salon_id", "display_name"),
@@ -1236,6 +1253,18 @@ def _validate(data):
             raise CommandError(
                 f"Bad service_prices amount: {row.get('amount')!r}."
             ) from exc
+    resource_ids = {row["id"] for row in data["resources"]}
+    for row in data["resources"]:
+        _check_ref(salon_ids, row["salon_id"], "salon")
+    for row in data["service_resource_requirements"]:
+        _check_ref(service_ids, row["service_id"], "service")
+        _check_ref(resource_ids, row["resource_id"], "resource")
+        quantity = row["quantity"]
+        if (not isinstance(quantity, int) or isinstance(quantity, bool)
+                or quantity < 1):
+            raise CommandError(
+                f"Bad service_resource_requirements quantity: "
+                f"{quantity!r} (must be an integer >= 1).")
     for row in data["clients"]:
         _check_ref(salon_ids, row["salon_id"], "salon")
     for row in data["client_notes"]:
@@ -3368,6 +3397,51 @@ class Command(BaseCommand):
                 (price_obj.service_id, price_obj.staff_level_id)
             ] = price_obj
         _flush_creates(ServicePrice, price_part.pending, bulk_ok)
+
+        resource_part = _Partition()
+        for resource in Resource.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            resource_part.seed(
+                (resource.salon_id, resource.name), resource, {
+                    "kind": resource.kind,
+                    "capacity": resource.capacity,
+                    "active": resource.active})
+        resources = {}
+        total = len(data["resources"])
+        for seen, row in enumerate(data["resources"], 1):
+            tick(seen, total, "resources")
+            salon = _ref(salons, row["salon_id"], "salon")
+            defaults = {
+                "kind": row.get("kind", "chair"),
+                "capacity": row.get("capacity", 1),
+                "active": row["active"],
+            }
+            obj, _created = resource_part.apply(
+                (salon.pk, row["name"]),
+                Resource(salon=salon, name=row["name"], **defaults),
+                defaults)
+            resources[row["id"]] = obj
+        _flush_creates(Resource, resource_part.pending, bulk_ok)
+
+        requirement_part = _Partition()
+        for req in ServiceResourceRequirement.objects.filter(
+                service_id__in=[s.pk for s in services.values()]):
+            requirement_part.seed(
+                (req.service_id, req.resource_id), req,
+                {"quantity": req.quantity})
+        total = len(data["service_resource_requirements"])
+        for seen, row in enumerate(data["service_resource_requirements"], 1):
+            tick(seen, total, "service_resource_requirements")
+            service = _ref(services, row["service_id"], "service")
+            resource = _ref(resources, row["resource_id"], "resource")
+            defaults = {"quantity": row["quantity"]}
+            requirement_part.apply(
+                (service.pk, resource.pk),
+                ServiceResourceRequirement(
+                    service=service, resource=resource, **defaults),
+                defaults)
+        _flush_creates(
+            ServiceResourceRequirement, requirement_part.pending, bulk_ok)
 
         client_part = _Partition()
         for client in Client.objects.filter(
