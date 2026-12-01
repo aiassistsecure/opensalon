@@ -1,0 +1,10 @@
+{% extends "webui/base.html" %}
+{% block title %}Rewind — restore intent recorded{% endblock %}
+{% block content %}
+<section class="rewind">
+  <h1>Restore intent recorded</h1>
+  <p>Your intent to restore {{ day|date:"F j, Y" }} to {{ as_of|date:"F j, Y, g:i A" }} has been recorded.</p>
+  <p>No restore was performed and nothing in the book has changed. Restoring is not available yet.</p>
+  <p><a href="{% url 'webui:daybook' %}?date={{ day|date:'Y-m-d' }}">Back to the day book</a></p>
+</section>
+{% endblock %}

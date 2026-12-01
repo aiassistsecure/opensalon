@@ -1,0 +1,41 @@
+{% extends "webui/base.html" %}
+{% block title %}Rewind — {{ day|date:"l, F j" }}{% endblock %}
+{% block content %}
+<section class="rewind">
+  <h1>Rewind — day book as of {{ as_of|date:"F j, Y, g:i A" }}</h1>
+  <p class="rewind-readonly">Read-only view. Nothing on this page can change the book.</p>
+  <p class="rewind-limitation">{{ limitation }}</p>
+  {% if changed_count %}<p>{{ changed_count }} appointment{{ changed_count|pluralize }} changed since that moment — current details shown, flagged below.</p>{% endif %}
+  <form method="get" action="{% url 'webui:rewind' %}">
+    <label>Day <input type="date" name="date" value="{{ day|date:'Y-m-d' }}"></label>
+    <label>As of <input type="datetime-local" name="as_of" value="{{ as_of_input }}"></label>
+    <button type="submit">Rewind</button>
+  </form>
+  {% for entry in columns %}
+  <div class="rewind-column">
+    <h2>{{ entry.column.display_name }}</h2>
+    {% for item in entry.blocks %}
+    <div class="rewind-block">
+      <span class="rewind-client">{{ item.block.client_display_name }}</span>
+      <span class="rewind-service">{{ item.block.service_name }}</span>
+      <span class="rewind-time">{{ item.block.start|date:"g:i A" }} – {{ item.block.end|date:"g:i A" }}</span>
+      <span class="rewind-status">{{ item.block.status }}</span>
+      {% if item.changed_since %}<span class="rewind-changed">Changed since then</span>{% endif %}
+    </div>
+    {% empty %}
+    <p>No appointments recorded by then.</p>
+    {% endfor %}
+  </div>
+  {% empty %}
+  <p>No staff columns for this day.</p>
+  {% endfor %}
+  <form method="post" action="{% url 'webui:rewind_restore_confirm' %}">
+    {% csrf_token %}
+    <input type="hidden" name="date" value="{{ day|date:'Y-m-d' }}">
+    <input type="hidden" name="as_of" value="{{ as_of_input }}">
+    <label><input type="checkbox" name="confirm" value="yes"> I confirm I want to restore this day to the moment above</label>
+    <button type="submit">Record restore intent</button>
+    <p>Recording intent performs no restore — restoring is not available yet.</p>
+  </form>
+</section>
+{% endblock %}

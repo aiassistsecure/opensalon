@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import client_memory, views
+from . import rewind_views, views
 
 app_name = "webui"
 
@@ -16,6 +16,8 @@ urlpatterns = [
         name="home",
     ),
     path("", views.day_book, name="daybook"),
+    path("daybook/rewind/", rewind_views.rewind_day_book, name="rewind"),
+    path("daybook/rewind/restore/", rewind_views.rewind_restore_confirm, name="rewind_restore_confirm"),
     path("daybook/fragment/", views.day_book_fragment, name="daybook_fragment"),
     path("daybook/history/<int:appointment_id>/", views.day_book_history, name="daybook_history"),
     path("daybook/move/", views.day_book_move, name="daybook_move"),
@@ -49,7 +51,6 @@ urlpatterns = [
     path("daybook/note/", views.day_book_note, name="daybook_note"),
     path("price-book/", views.price_book, name="pricebook"),
     path("clients/", views.clients, name="clients"),
-    path("clients/<int:client_id>/memory/", client_memory.client_memory, name="client_memory"),
     path("team/", views.team, name="team"),
     path("roster/", views.roster_book, name="roster"),
     path("roster/apply/", views.roster_apply, name="roster_apply"),
