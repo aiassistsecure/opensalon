@@ -146,3 +146,6 @@ OPENSALON_GODADDY_MATCH_WINDOW_MINUTES = int(
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# Mint serves the schedule first and fills till colors from its live pack.
+DAYBOOK_DEFER_TILL = os.environ.get("OPENSALON_DEFER_TILL") == "1"

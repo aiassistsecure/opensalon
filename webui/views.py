@@ -23,9 +23,12 @@ for complete when it is not.
 import datetime
 from types import SimpleNamespace
 import json
+import os
 from decimal import Decimal, InvalidOperation
 from threading import Lock
+from uuid import uuid4
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.paginator import Paginator
 from django.db import IntegrityError, connection, transaction
@@ -488,6 +491,8 @@ def _day_book_context(request, *, light=False, kit=None):
         "utilization": None,
         "openings": 0,
     }
+    defer_till = (settings.DAYBOOK_DEFER_TILL and not light
+                  and request.GET.get("till") != "full")
     categories = []
     if salon is not None:
         categories = kit.get("categories") or list(
@@ -519,7 +524,8 @@ def _day_book_context(request, *, light=False, kit=None):
         feed = {
             c.staff_member_id: c
             for c in feed_blocks_for_day(
-                salon, day, appointments=day_appts, members=members
+                salon, day, appointments=day_appts, members=members,
+                include_sale_states=not defer_till,
             )
         }
         appt_by_id = {a.pk: a for a in day_appts}
@@ -1139,6 +1145,7 @@ def _day_book_context(request, *, light=False, kit=None):
 
     context = {
         "nav_key": "daybook",
+        "defer_till": defer_till and bool(rail_payloads),
         "day": day,
         "sync_status": SyncStatus.card_for(salon) if not light else None,
         "turn_board": turn_board,
@@ -3395,6 +3402,21 @@ def _pack_entry_for(salon, appt, tz, *, day_facts=None):
     }
 
 
+_pack_boot = uuid4().hex
+
+
+def _pack_core(request):
+    # Only an exclusive embedded process can certify the state of this store.
+    from opensalon.backends.nedb.embedded import core_for, embedded_enabled
+    cfg = connection.settings_dict
+    if (request.GET.get("live") == "1" and cfg["ENGINE"] == "opensalon.backends.nedb"
+            and embedded_enabled(cfg) and os.environ.get("NEDB_SHARED_OPEN", "").strip() != "1"):
+        core = core_for(cfg["NAME"], cfg)
+        if callable(getattr(core, "head", None)):
+            return core
+    return None
+
+
 def day_book_pack(request):
     """ONE day as a packed asset for the client.
 
@@ -3415,6 +3437,14 @@ def day_book_pack(request):
     away and re-fetched, because nedbv2 behind the server
     stays the only durable truth.
     """
+    core = _pack_core(request)
+    head = core.head() if core is not None else None
+    stamp = request.GET.get("stamp")
+    requested_day = request.GET.get("date", "")
+    if head and stamp and requested_day:
+        proof = f"{_pack_boot}/{requested_day}/{head}/{stamp}"
+        if request.GET.get("proof") == proof:
+            return JsonResponse({"changed": False, "version": stamp})
     salon = _first_salon()
     if salon is None:
         return JsonResponse({"pack": 1, "version": "", "days": {}, "staff": []})
@@ -3441,8 +3471,7 @@ def day_book_pack(request):
     # pack would carry, and the freshest write among them. A
     # write outside the packed day cannot change this pack,
     # so it no longer invalidates it either.
-    stamp = request.GET.get("stamp")
-    if stamp:
+    if stamp and core is None:
         stats = in_range.aggregate(n=Count("id"), m=Max("updated_at"))
         version = _day_pack_version(stats["n"], stats["m"])
         if stamp == version:
@@ -3543,6 +3572,8 @@ def day_book_pack(request):
         {
             "pack": 2,
             "changed": True,
+            "proof": (f"{_pack_boot}/{anchor.isoformat()}/{head}/{version}"
+                      if head and core.head() == head else None),
             "version": version,
             "week_of": monday.isoformat(),
             "days": days,

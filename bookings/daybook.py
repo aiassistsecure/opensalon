@@ -263,7 +263,7 @@ def load_day_appointments(queryset):
     ))
 
 
-def blocks_for_day(salon, day, appointments=None, *, members=None):
+def blocks_for_day(salon, day, appointments=None, *, members=None, include_sale_states=True):
     """Per-staff columns of appointment blocks for ``salon`` on ``day``.
 
     Args:
@@ -294,7 +294,7 @@ def blocks_for_day(salon, day, appointments=None, *, members=None):
     patch_flags = patch_test_flags_for(appointments)
     sale_states = _sale_states(
         salon, day_start, day_end, {a.client_id for a in appointments}
-    )
+    ) if include_sale_states else {}
     by_staff = {member.pk: [] for member in staff}
     for appt in appointments:
         patch_flag = patch_flags.get(appt.pk)
