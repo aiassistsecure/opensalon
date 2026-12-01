@@ -475,6 +475,7 @@ button { font-family: inherit; }
 .turn-actions form { display: inline; }
 .turn-btn { padding: 3px 10px; font-size: 11.5px; }
 .turn-empty { color: var(--tx2); font-size: 12px; margin: 4px 0; }
+.gaps-strip .gap-row .pill { margin-left: auto; }
 .turn-count { display: flex; align-items: center; justify-content: space-between; padding: 5px 0; border-top: 1px solid var(--ln); font-size: 12.5px; }
 .turn-count-v { font-family: var(--font-d); font-weight: 800; }
 .turn-count.next .turn-count-name { font-weight: 700; }
