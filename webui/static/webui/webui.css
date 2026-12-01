@@ -389,6 +389,24 @@ button { font-family: inherit; }
 .cat-hair { --hue: #2dd4bf; } .cat-color { --hue: #a78bfa; } .cat-extensions { --hue: #818cf8; }
 .cat-texture { --hue: #c084fc; } .cat-treatments { --hue: #4ade80; } .cat-nails { --hue: #38bdf8; }
 .cat-consultation { --hue: #60a5fa; } .cat-waxing { --hue: #7dd3fc; } .cat-misc { --hue: #94a3c8; }
+/* Processing window (PT-3): the segment where the guest's service
+   processes and the stylist is free. It reads as the block's own
+   hue gone quiet — hatched and dashed-edged in the category hue,
+   never a new color — painted behind the block's text so neither
+   this guest nor a second guest booked into the window is hidden. */
+.b-process {
+  position: absolute; left: 0; right: 0; z-index: 0; pointer-events: none;
+  background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--hue) 17%, transparent) 0 6px, transparent 6px 12px);
+  border-top: 1px dashed color-mix(in srgb, var(--hue) 60%, transparent);
+  border-bottom: 1px dashed color-mix(in srgb, var(--hue) 60%, transparent);
+}
+.b-process-tag {
+  position: absolute; top: 2px; right: 6px; font-size: 9px; font-weight: 700;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--tx2);
+}
+.appt-block.has-processing .b-top, .appt-block.has-processing .b-main,
+.appt-block.has-processing .b-services { position: relative; z-index: 1; }
+.appt-block.mini .b-process-tag, .appt-block.micro .b-process-tag { display: none; }
 .b-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
 .b-time { font-size: 10.5px; line-height: 1.15; font-weight: 650; color: color-mix(in srgb, var(--hue) 72%, #fff); letter-spacing: .02em; white-space: nowrap; }
 .b-ico {

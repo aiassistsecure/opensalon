@@ -37,7 +37,7 @@ from django.utils.text import slugify
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.http import require_POST
 
-from bookings.availability import _tz
+from bookings.availability import _phase_durations, _tz
 from bookings.daybook import blocks_for_day as feed_blocks_for_day
 from bookings.daybook import (
     day_appointments, load_day_appointments, sale_state_from, sale_states_for_day,
@@ -206,6 +206,60 @@ def _assign_lanes(blocks):
                 and duration < datetime.timedelta(minutes=90)
             )
             block["micro"] = duration < datetime.timedelta(minutes=30)
+
+
+def _phase_segments(appt, price, start, end):
+    """Phase segments of one day-book block (PT-3), in order.
+
+    Durations come from :func:`bookings.availability._phase_durations`
+    — the PT-2 resolution (the ``ServicePrice`` for the stylist's
+    level speaks through its ``effective_*`` values, else the
+    service defaults) — so the picture can never disagree with
+    availability about where the process window sits. Each segment
+    carries its position as a percentage OF THE BLOCK (``top`` /
+    ``height``), ready for the template to paint inside it.
+
+    Returns [] when there is nothing distinct to show: no service
+    on file, or an effective processing time of 0 — those blocks
+    render exactly as they did before PT-3.
+    """
+    if appt is None or appt.service is None:
+        return []
+    apply_m, hands_m, process_m, finish_m = _phase_durations(
+        appt.service, price
+    )
+    if process_m <= 0:
+        return []
+    total = (end - start).total_seconds() / 60
+    if total <= 0:
+        return []
+    segments = []
+    offset = 0
+    for name, label, minutes in (
+        ("apply", "Application", apply_m),
+        ("hands-on", "Hands-on", hands_m),
+        ("process", "Processing", process_m),
+        ("finish", "Finishing", finish_m),
+    ):
+        if minutes:
+            seg_start = start + datetime.timedelta(minutes=offset)
+            seg_end = seg_start + datetime.timedelta(minutes=minutes)
+            segments.append(
+                {
+                    "name": name,
+                    "label": label,
+                    "minutes": minutes,
+                    "is_process": name == "process",
+                    "top": round(offset / total * 100, 2),
+                    "height": round(minutes / total * 100, 2),
+                    "time_label": (
+                        f"{_fmt_time(seg_start.time())} – "
+                        f"{_fmt_time(seg_end.time())}"
+                    ),
+                }
+            )
+        offset += minutes
+    return segments
 
 
 def _union_minutes(intervals):
@@ -561,6 +615,20 @@ def _day_book_context(request, *, light=False, kit=None):
                 )
             }
         block_index = 0
+        # Phase resolution for block segments (PT-3): one pass for
+        # every (service, level) price row the day can need, keyed
+        # the way bookings.availability resolves them.
+        phase_prices = {}
+        _phase_services = {a.service_id for a in day_appts if a.service_id}
+        _phase_levels = {
+            m.staff_level_id for m in members if m.staff_level_id
+        }
+        if _phase_services and _phase_levels:
+            for _p in ServicePrice.objects.filter(
+                service_id__in=_phase_services,
+                staff_level_id__in=_phase_levels,
+            ).select_related("service"):
+                phase_prices[(_p.service_id, _p.staff_level_id)] = _p
         # The day's breaks, grouped by stylist: drawn as their
         # own blocks and counted as busy time in the openings
         # math below — never as booked work.
@@ -618,6 +686,19 @@ def _day_book_context(request, *, light=False, kit=None):
                     revenue += amount
                 if not light and appt is not None:
                     rail_payloads[raw.appointment_id] = rail_payload(appt)
+                segments = _phase_segments(
+                    appt,
+                    phase_prices.get(
+                        (appt.service_id, appt.staff_member.staff_level_id)
+                    )
+                    if appt is not None
+                    else None,
+                    start,
+                    end,
+                )
+                process_seg = next(
+                    (s for s in segments if s["is_process"]), None
+                )
                 blocks.append(
                     {
                         "appointment_id": raw.appointment_id,
@@ -640,6 +721,14 @@ def _day_book_context(request, *, light=False, kit=None):
                             4.0,
                         ),
                         "time_label": f"{_fmt_time(start.time())} – {_fmt_time(end.time())}",
+                        "segments": segments,
+                        "has_processing": process_seg is not None,
+                        "process_label": (
+                            f"Processing {process_seg['time_label']} · "
+                            "stylist free"
+                            if process_seg is not None
+                            else ""
+                        ),
                         "price_label": _price_label(amount),
                         "_amount": amount,
                         "_deposit_due": (
