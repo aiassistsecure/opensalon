@@ -83,6 +83,29 @@ The v1 test was simple: a real salon runs a full Saturday on
 OpenSalon, and that night's numbers are queryable without an export
 job. The pilot salon now does that as a matter of routine.
 
+## Roadmap
+
+Where OpenSalon goes next, in the open:
+
+1. **Backup restore drills** — a backup you have never restored is a
+   hope, not a backup. Scheduled, practised restores with a report.
+2. **Color usage and waste tracking** — what was mixed, what was
+   used, what went down the drain, per service and per stylist.
+3. **Daybook disruption recovery** — when the day goes sideways
+   (a stylist out sick, a room down), re-plan the book honestly
+   instead of improvising it.
+4. **Vendor ordering and partial receiving** — order from the shelf's
+   own low-stock signals; receive part of an order without lying
+   about the rest.
+5. **Apprentice hours and skill sign-offs** — hours logged against
+   the schedule, skills signed off by the stylists who taught them.
+6. **Guest-directed accessibility preferences** — the guest's own
+   preferences (lighting, noise, mobility, communication) recorded
+   once and respected at every visit.
+7. **Extension kit with a working color-scale plugin** — a real
+   plugin API, proven by a plugin a salon actually wants: weighing
+   and costing color at the scale.
+
 ## Quick start
 
 ```bash
