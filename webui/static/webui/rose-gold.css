@@ -1,0 +1,86 @@
+/* Rose Gold is a workstation preference. Daybook workflow colors stay distinct. */
+.appearance-toggle {
+  display: inline-flex; align-items: center; gap: .5rem; min-height: 40px; padding: 0 12px;
+  cursor: pointer; border: 1px solid #a88a7d; border-radius: 8px; color: #322424; background: #fff9f4;
+}
+.appearance-toggle span {
+  width: 16px; height: 16px; border-radius: 50%; border: 1px solid #ae8373;
+  background: linear-gradient(130deg,#20191a 42%,#d39883 45%,#f8dacb 62%,#9a6457);
+}
+@media (max-width:760px) {
+  .appearance-toggle { padding: 0; width: 38px; justify-content: center; }
+  .appearance-toggle b { display: none; }
+}
+html[data-finish="rose-gold"] {
+  color-scheme: dark;
+  --rose: #ecbca9; --ink: #f7eee9; --quiet: #c5afa6; --edge: #503c37;
+  --surface: #161314; --raised: #211b1c; --tx: var(--ink); --tx2: var(--quiet);
+  --ln: var(--edge); --ln2: #654a41; --sky: #f3bdaa;
+  --metal: linear-gradient(112deg,#b87968 0%,#e6b6a3 26%,#f6d1be 43%,#c99081 72%,#e7b5a3 100%);
+  --leather: repeating-linear-gradient(112deg,#ffffff03 0 1px,transparent 1px 4px),
+            repeating-linear-gradient(24deg,transparent 0 2px,#ffffff04 2px 3px,transparent 3px 7px),
+            linear-gradient(145deg,#211c1e,#101011 48%,#100e0f);
+}
+[data-finish="rose-gold"] body, [data-finish="rose-gold"] body .main { background: #080708; color: var(--ink); }
+[data-finish="rose-gold"] .app .side {
+  background: var(--leather); border-right: 1px solid #956759;
+  box-shadow: inset -5px 0 #111011,inset -6px 0 #473432;
+}
+[data-finish="rose-gold"] .side::after {
+  content:""; position:absolute; top:0; bottom:0; right:9px; border-right:1px dashed #815c50; pointer-events:none;
+}
+[data-finish="rose-gold"] .topbar { background: linear-gradient(#191617,#0c0b0c); border-bottom:1px solid var(--edge); }
+[data-finish="rose-gold"] :is(.side .snav-item,#workspace-menu .snav-item) { color: var(--quiet); }
+[data-finish="rose-gold"] :is(.side .snav-item,#workspace-menu .snav-item).active {
+  background: linear-gradient(100deg,#3d2927,#1e1819); color: #ffe1d2; border-color:#8c6154; box-shadow:inset 3px 0 var(--rose);
+}
+[data-finish="rose-gold"] :is(.side .snav-item .ic,#workspace-menu .ic,.side .brand-name) { color: var(--rose); }
+[data-finish="rose-gold"] :is(.brand-mark,.mark,.avatar-md,.avatar-xs,.avatar-lg,.avatar-sm,#newApptBtn,#bookSave,.btn-grad,.wpill.active) {
+  background:var(--metal); color:#28191a; border-color:#e2af98; box-shadow:inset 0 1px #ffe8d9,inset 0 -1px #92685d;
+}
+[data-finish="rose-gold"] .appearance-toggle { background:#2d2020; color:var(--rose); border-color:#bf8976; }
+[data-finish="rose-gold"] :is(.topbar .command,.command .kbd,.workspace-menu-toggle,#workspace-menu,.book-card,.book-card input,.book-card select,.book-picked,.book-results,.book-result,.fsel,.btn-ghost,.rep-custom input,.rail-close,.book-grid select) {
+  background:var(--surface); color:var(--ink); border-color:var(--edge); box-shadow:none;
+}
+[data-finish="rose-gold"] :is(.command input,.book-result:hover,.book-card h2,.book-card .book-picked,.book-card .book-result) {color:var(--ink);}
+[data-finish="rose-gold"] :is(.book-card,.kpi,.home-metrics,.home-card,.turnboard,.intelbar,.book,.rail,.acard,.price-table,.price-group,.sync-card,.empty-card,.daybook-drawers details,.daybook-drawers summary,.slotpop,.rep-range,.booking-review,.gaps-strip) {
+  background:var(--surface); border-color:var(--edge); color:var(--ink); box-shadow:inset 0 1px #ffffff09,0 4px 12px #0003;
+}
+[data-finish="rose-gold"] :is(.book-card,.rail,.home-metrics) {border-top:1px solid #a47768;}
+[data-finish="rose-gold"] .booking-review {background:#2b2020; border-left-color:var(--rose);}
+[data-finish="rose-gold"] :is(.b-process-tag,.pill) {color:#211c1d;}
+[data-finish="rose-gold"] .rail .pill {color:var(--ink);}
+[data-finish="rose-gold"] :is(.day-title,.kpi-v,.cname,.wp-n,.home-metrics b,.desk-home,.acard-t,.acard-c,.istat-v,.page-title,.stack-name,.stack-price,.drow-v,.rail-time,.rail-cname,.sync-card-v,.turn-guest) {color:var(--ink);}
+[data-finish="rose-gold"] :is(.day-sub,.chips-label,.kpi-s,.kpi-k,.wp-d,.cutil,.hourlbl,.tz,.open-label,.desk-home small,.home-title time,.acard-st,.acard-s,.rail-date,.rail-contact,.rail-meta,.drow-k,.stack-dur,.stack-total,.rail-empty,.turn-empty,.turn-meta,.turnboard-k,.notes-k,.page-subtitle,.book-field label,.book-service-hint,.booking-review .book-service-total,.rep-to,.rep-active,.foot,.ins-note) {color:var(--quiet);}
+[data-finish="rose-gold"] :is(.wpill:not(.active),.fchip,.seg,.colheads,.colcorner,.db-gutter,.rail-tabs,.stack-row,.stack-row.current,.hrow,.rtoggle-row,.rep-preset,.nba,.price-table tfoot td) {
+  background:var(--raised); color:var(--ink); border-color:var(--edge);
+}
+[data-finish="rose-gold"] :is(.wpill.active .wp-n,.wpill.active .wp-d) {color:#301c19;}
+[data-finish="rose-gold"] :is(.seg-item,.rtab,.book-newclient,.home-side a,.rep-preset.active,.turn-next-tag,.stack-head,.istat-k) {color:var(--rose);}
+[data-finish="rose-gold"] .db-column {background:repeating-linear-gradient(to bottom,transparent 0 calc(var(--hour) - 1px),#4b3833 calc(var(--hour) - 1px) var(--hour));border-color:var(--edge);}
+[data-finish="rose-gold"] .db-column.offduty {background-color:#0b090a;}
+[data-finish="rose-gold"] .db-column .band {background:#e7b79d09;border-color:#744f44;}
+[data-finish="rose-gold"] .appt-block.sel {outline:2px solid #f4c3ac;outline-offset:1px;}
+[data-finish="rose-gold"] :is(.main .price-table td,.main .price-table th,.home-card td,.home-card th) {color:var(--ink);border-color:var(--edge);}
+[data-finish="rose-gold"] .main thead th {background:#2a2121;color:var(--rose);}
+[data-finish="rose-gold"] .home-hero>div {background:linear-gradient(90deg,#100d0ff5 10%,#171214d9 45%,#14111322);}
+[data-finish="rose-gold"] .home-hero h2 {color:#f5d5c6;}
+[data-finish="rose-gold"] .tabbar {background:var(--leather);border-color:var(--edge);}
+[data-finish="rose-gold"] :focus-visible {outline-color:#f1baa2;}
+[data-finish="rose-gold"] :is(.switcher,.clock-card,.account-card,.side-toggle,.tabbar) {background:var(--leather);border-color:var(--edge);}
+[data-finish="rose-gold"] :is(.rtoggle-label,.booking-review strong,.drow-v,.daybook-drawers summary,.book-card .book-newclient) {color:var(--rose);}
+[data-finish="rose-gold"] .drow {border-color:var(--edge);}
+[data-finish="rose-gold"] .page-light .appt-block {
+
+  background:linear-gradient(125deg,color-mix(in srgb,var(--signal,#dcad99) 18%,#161213),#211b1c);
+  border-color:color-mix(in srgb,var(--signal,#dcad99) 52%,#382a27); border-left-color:var(--signal,#dcad99);
+  box-shadow:inset 0 1px #ffffff15; color:var(--ink);
+}
+[data-finish="rose-gold"] .appt-block.st-arrived {--signal:#87cfcc;}
+[data-finish="rose-gold"] .appt-block.st-in_service {--signal:#eec777;}
+[data-finish="rose-gold"] .appt-block.st-completed {--signal:#a3b7da;}
+[data-finish="rose-gold"] .appt-block.st-no_show {--signal:#f19b9b;}
+[data-finish="rose-gold"] .appt-block.st-checkout {--signal:#bbc0c8;}
+[data-finish="rose-gold"] .appt-block.st-finalized {--signal:#91cca9;}
+[data-finish="rose-gold"] .appt-block :is(.b-client,.b-price) {color:#fff2e9;}
+[data-finish="rose-gold"] .appt-block :is(.b-time,.b-service,.b-svc-inline) {color:#e3c6b9;}

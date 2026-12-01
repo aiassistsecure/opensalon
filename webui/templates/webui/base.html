@@ -7,7 +7,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+  <script src="{% static 'webui/appearance.js' %}?v={{ asset_v }}"></script>
   <link rel="stylesheet" href="{% static 'webui/webui.css' %}?v={{ asset_v }}">
+  <link rel="stylesheet" href="{% static 'webui/rose-gold.css' %}?v={{ asset_v }}">
   <script src="{% static 'webui/webui.js' %}?v={{ asset_v }}" defer></script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -65,6 +67,7 @@
         <kbd class="kbd" id="client-search-shortcut" hidden></kbd>
       </form>
       <div class="top-actions">
+        <button type="button" class="appearance-toggle" id="appearance-toggle" aria-pressed="false" aria-label="Rose Gold theme" title="Rose Gold theme"><span aria-hidden="true"></span><b>Rose Gold</b></button>
         <button type="button" class="btn-grad" id="newApptBtn">+ New Appointment</button>
       </div>
     </header>
