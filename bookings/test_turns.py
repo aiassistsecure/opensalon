@@ -291,6 +291,8 @@ class TurnConversionTests(TestCase):
 
     def test_conversion_uses_requested_staff_and_credits_them(self):
         entry = self._entry("Guest Two", requested_staff=self.staff2)
+        # Turn credit belongs to the arrival date, including in this historical fixture.
+        TurnEntry.objects.filter(pk=entry.pk).update(created_at=self.now)
         appt = convert_to_appointment(entry, now=self.now)
         self.assertEqual(appt.staff_member, self.staff2)
         entry.refresh_from_db()

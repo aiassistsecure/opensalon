@@ -50,19 +50,21 @@ class TurnBoardTests(TestCase):
     def test_board_turn_queries_do_not_grow_with_the_floor(self):
         # The board's fairness facts come from one grouped pass:
         # however many stylists are rostered, the page pays the
-        # same number of turn-entry queries. The per-member count
-        # (and latest-row) reads this replaces grew with the team.
-        def turn_queries():
+        # same number of turn-entry and roster queries. The calendar
+        # already resolved which members are working.
+        def turn_and_roster_queries():
             with CaptureQueriesContext(connection) as ctx:
                 self._board()
             return sum(
                 1 for q in ctx.captured_queries
-                if '"bookings_turnentry"' in q["sql"]
+                if any(table in q["sql"] for table in (
+                    '"bookings_turnentry"', '"team_shiftoverride"', '"team_rosterpattern"'
+                ))
             )
 
         self._entry("Seated", assigned_staff=self.staff,
                     status=TurnEntry.Status.IN_SERVICE)
-        two_members = turn_queries()
+        two_members = turn_and_roster_queries()
         for i in range(3):
             member = StaffMember.objects.create(
                 salon=self.salon, display_name=f"Stylist Extra {i}")
@@ -70,7 +72,7 @@ class TurnBoardTests(TestCase):
                 staff_member=member, weekday=self.today.weekday(),
                 start_time=datetime.time(9, 0),
                 end_time=datetime.time(17, 0))
-        self.assertEqual(turn_queries(), two_members)
+        self.assertEqual(turn_and_roster_queries(), two_members)
 
     # --- rendering ---------------------------------------------------
 
