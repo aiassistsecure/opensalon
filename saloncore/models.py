@@ -2,7 +2,7 @@ import copy
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError
-from django.core.validators import RegexValidator
+from django.core.validators import MinValueValidator, RegexValidator
 from django.db import IntegrityError, models
 from django.db.models import Q
 
@@ -426,6 +426,22 @@ class Service(StrictConstraints):
             ("finish", self.finishing_minutes),
         )
 
+    def required_resources(self):
+        """The resources this service needs (RES-1).
+
+        Returns the service's ServiceResourceRequirement rows
+        whose resource is still active, with the resource loaded,
+        ordered by resource name. Inactive resources are excluded:
+        a retired chair cannot be booked against. A service with
+        no requirement rows needs no resources and returns an
+        empty queryset.
+        """
+        return (
+            self.resource_requirements.filter(resource__active=True)
+            .select_related("resource")
+            .order_by("resource__name")
+        )
+
 
 class StaffLevel(models.Model):
     """A staff seniority / pricing tier within a salon (e.g. Level 6)."""
@@ -565,3 +581,86 @@ class PriceChange(models.Model):
         raise ValidationError(
             "PriceChange records are append-only and cannot be deleted."
         )
+
+
+class Resource(models.Model):
+    """A bookable physical resource of a salon (RES-1).
+
+    A chair, a room, or a piece of equipment that a service may
+    need while it runs. ``capacity`` is how many simultaneous
+    bookings the resource can serve (a single chair: 1). RES-1 is
+    the record only: whether availability honours requirements
+    when booking is RES-2's job, built later.
+    """
+
+    class Kind(models.TextChoices):
+        CHAIR = "chair", "Chair"
+        ROOM = "room", "Room"
+        EQUIPMENT = "equipment", "Equipment"
+
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="resources"
+    )
+    name = models.CharField(max_length=120)
+    kind = models.CharField(
+        max_length=16, choices=Kind.choices, default=Kind.CHAIR)
+    capacity = models.PositiveIntegerField(
+        default=1, validators=[MinValueValidator(1)])
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["salon", "name"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(capacity__gte=1),
+                name="resource_capacity_at_least_1",
+            ),
+            models.UniqueConstraint(
+                fields=["salon", "name"], name="uniq_resource_name_per_salon",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class ServiceResourceRequirement(models.Model):
+    """One resource a service needs, and how many of it (RES-1).
+
+    A service may need zero or more resources: no requirement
+    rows means it needs none. ``quantity`` is at least 1 — a
+    zero-quantity row would say nothing a missing row doesn't.
+    """
+
+    service = models.ForeignKey(
+        Service, on_delete=models.CASCADE,
+        related_name="resource_requirements",
+    )
+    resource = models.ForeignKey(
+        Resource, on_delete=models.CASCADE,
+        related_name="service_requirements",
+    )
+    quantity = models.PositiveIntegerField(
+        default=1, validators=[MinValueValidator(1)])
+
+    class Meta:
+        ordering = ["service", "resource"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(quantity__gte=1),
+                name="service_resource_quantity_at_least_1",
+            ),
+            models.UniqueConstraint(
+                fields=["service", "resource"],
+                name="uniq_resource_requirement_per_service",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.service} needs {self.quantity} x {self.resource}"
+
+    def clean(self):
+        super().clean()
+        if self.quantity is not None and self.quantity < 1:
+            raise ValidationError(
+                {"quantity": "Quantity must be at least 1."})
