@@ -11,10 +11,35 @@ Email goes through Django's standard mail settings only
 (for example its own SMTP server) in settings/environment. Core
 uses no vendor email API and no payment-provider SDK or field.
 """
+from decimal import Decimal, InvalidOperation
+
 from django.core.mail import send_mail
 from django.utils import timezone
 
 from .models import Receipt
+
+
+def receipt_discount_total(receipt):
+    """The discount taken on this receipt's sale, from the snapshot.
+
+    The snapshot's own arithmetic is the source: gross (each
+    line's ``unit_price * quantity``) less the receipt total is
+    exactly ``Sale.discount_total`` for the sale as issued —
+    per-line discounts plus the whole-sale discount — with no
+    new field stored anywhere.
+    """
+    try:
+        gross = sum(
+            (
+                Decimal(line["unit_price"]) * int(line["quantity"])
+                for line in receipt.lines
+            ),
+            Decimal("0.00"),
+        )
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        sale = getattr(receipt, "sale", None)
+        return sale.discount_total if sale is not None else Decimal("0.00")
+    return gross - Decimal(receipt.total)
 
 
 def build_receipt(sale):
@@ -29,6 +54,9 @@ def build_receipt(sale):
                     "kind": item.kind,
                     "quantity": item.quantity,
                     "unit_price": str(item.unit_price),
+                    "discount_amount": str(
+                        item.discount_amount or Decimal("0.00")
+                    ),
                     "line_total": str(item.line_total),
                 }
                 for item in sale.items.all()
@@ -55,6 +83,9 @@ def render_receipt_text(receipt):
             f"{line['description']} x{line['quantity']} — {line['line_total']}"
         )
     lines.append("")
+    discount_total = receipt_discount_total(receipt)
+    if discount_total > 0:
+        lines.append(f"Discount: -{discount_total}")
     lines.append(f"Total: {receipt.total}")
     for tender in receipt.tender:
         lines.append(f"Paid ({tender['method']}): {tender['amount']}")
