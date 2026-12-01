@@ -17,6 +17,15 @@ in its own Till section, still a separate step from check-in:
 a status flip never settles, and the endpoint still refuses a
 visit holding a completed or no-show appointment. Completed
 and no-show cards carry no till.
+
+Mark's ruling, 2026-12-01, supersedes the completed half of
+that: completing a service is the stylist's signal to the desk
+— "hey, client's ready" — the guest walks to the counter to
+pay. Complete must never block checkout: a completed service
+carries the till and settles like any other, and what closes
+a visit is a completed SALE, never the service status. The
+endpoint's double-billing guard keys off sales accordingly.
+No-show cards still carry no till.
 """
 import datetime
 from decimal import Decimal
@@ -98,9 +107,13 @@ class RailSeparationTests(TestCase):
         self.assertIn("rail-till", page)
         self.assertIn("Checkout · $50", page)
 
-    def test_completed_rail_has_no_checkout_button(self):
+    def test_completed_rail_offers_checkout(self):
+        # Mark, 2026-12-01: complete means the guest is at the
+        # counter ready to pay — the till door stands.
         self._book("completed")
-        self.assertNotIn(CHECKOUT_BTN, self._page())
+        page = self._page()
+        self.assertIn(CHECKOUT_BTN, page)
+        self.assertIn("Checkout · $50", page)
 
     def test_no_show_rail_has_no_checkout_button(self):
         self._book("no_show")
@@ -118,12 +131,15 @@ class RailSeparationJsTests(TestCase):
     def test_client_rail_offers_checkout_to_settleable_statuses(self):
         # The client rail mirrors the server rail's door: the
         # settleable set (booked / confirmed / arrived /
-        # in_service) plus a priced stack, nothing else.
+        # in_service / completed) plus a priced stack, nothing
+        # else. Completed joined the set on Mark's 2026-12-01
+        # ruling: complete is the "client's ready" signal.
         self.assertIn("SETTLEABLE_STATUSES[d.status] && d.stack_price_label", self.js)
         self.assertIn(
             "booked: true, confirmed: true, arrived: true, in_service: true",
             self.js,
         )
+        self.assertIn("completed: true", self.js)
         self.assertNotIn('d.status === "in_service" && d.stack_price_label', self.js)
         self.assertIn("rail-till", self.js)
 
@@ -142,3 +158,97 @@ class RailSeparationJsTests(TestCase):
         self.assertNotIn("layout.dataset.checkout,", self.js)
         self.assertIn("data-checkout-url=", self.main_html)
         self.assertNotIn('data-checkout="', self.main_html)
+
+
+class CompletedServiceCheckoutTests(TestCase):
+    """Mark's law, 2026-12-01: complete service means the
+    client is ready for checkout — the stylist lets the desk
+    know, the client walks to the counter. Completing a
+    service must never block its own checkout; only a
+    completed sale closes a visit."""
+
+    def setUp(self):
+        self.client = Client()
+        self.salon = Salon.objects.create(name="Mint", timezone="UTC")
+        category = ServiceCategory.objects.create(salon=self.salon, name="Hair")
+        level = StaffLevel.objects.create(salon=self.salon, name="Senior")
+        self.staff = StaffMember.objects.create(
+            salon=self.salon, display_name="Dana", staff_level=level
+        )
+        self.service = Service.objects.create(
+            category=category, name="Cut", service_minutes=60
+        )
+        ServicePrice.objects.create(
+            service=self.service, staff_level=level, amount=Decimal("50.00")
+        )
+        self.guest = SalonClient.objects.create(
+            salon=self.salon, first_name="Robin", last_name="Guest"
+        )
+        self.checkout_url = reverse("webui:daybook_checkout")
+
+    def _book(self, status, hour=10):
+        start = timezone.now().replace(
+            hour=hour, minute=0, second=0, microsecond=0
+        )
+        return Appointment.objects.create(
+            client=self.guest,
+            staff_member=self.staff,
+            service=self.service,
+            service_name="Cut",
+            start=start,
+            end=start + datetime.timedelta(hours=1),
+            status=status,
+        )
+
+    def _post(self, payload):
+        import json
+
+        return self.client.post(
+            self.checkout_url,
+            data=json.dumps(payload),
+            content_type="application/json",
+        )
+
+    def test_completed_service_settles(self):
+        appt = self._book("completed")
+        response = self._post(
+            {"appointment_id": appt.pk, "method": "cash", "products": []}
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["total"], "50.00")
+
+    def test_completed_service_on_a_completed_sale_still_refuses(self):
+        # The visit closes with a SALE, not a status: once a
+        # completed sale bills the service, a second checkout
+        # is double-billing and refuses exactly as before.
+        appt = self._book("completed")
+        first = self._post(
+            {"appointment_id": appt.pk, "method": "cash", "products": []}
+        )
+        self.assertEqual(first.status_code, 200)
+        second = self._post(
+            {"appointment_id": appt.pk, "method": "cash", "products": []}
+        )
+        self.assertEqual(second.status_code, 400)
+        self.assertEqual(
+            second.json()["error"],
+            "service is already on a completed sale",
+        )
+
+    def test_completed_service_joins_a_visit_as_an_added_line(self):
+        # Her color is complete, her cut is still in service:
+        # the desk adds the finished line to the same ticket.
+        booked = self._book("in_service", hour=11)
+        finished = self._book("completed", hour=10)
+        response = self._post(
+            {
+                "appointment_id": booked.pk,
+                "method": "cash",
+                "products": [],
+                "additional_appointment_ids": [finished.pk],
+            }
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["total"], "100.00")
