@@ -1897,3 +1897,13 @@ body.side-collapsed .account-card { display: none; }
   opacity: .4;
 }
 .appt-block .b-resize:hover::after, .appt-block .b-resize:focus-visible::after { opacity: 1; }
+
+/* Reserve each arrow's position independently of the date heading. */
+.day-head .day-title-wrap { display: block; flex: 0 0 17rem; max-width: 100%; }
+.db-date-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 5px; }
+.db-date-step { position: relative; text-align: center; border: 1px solid var(--ln2); border-radius: 7px; }
+.db-date-step span { font-size: 11px; line-height: 30px; }
+.db-date-step a { position: absolute; top: 0; bottom: 0; width: 25px; display: grid; place-items: center; color: inherit; font-size: 20px; border-radius: 6px; }
+.db-date-step a:first-child { left: 0; }
+.db-date-step a:last-child { right: 0; }
+.db-date-step a:hover, .db-date-step a:focus-visible { background: var(--ln2); }

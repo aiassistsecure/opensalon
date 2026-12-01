@@ -20,6 +20,7 @@ unpriced records travels with it so the figure is never mistaken
 for complete when it is not.
 """
 
+import calendar
 import datetime
 from types import SimpleNamespace
 import json
@@ -405,6 +406,19 @@ def _gaps_strip(salon, members, today, tz):
         "total_count": total_count,
         "total_value_label": _price_label(total_value) if total_count else "",
     }
+
+
+def _day_navigation(day):
+    def month(offset):
+        year, index = divmod(day.year * 12 + day.month - 1 + offset, 12)
+        number = index + 1
+        return datetime.date(year, number, min(day.day, calendar.monthrange(year, number)[1]))
+
+    return (
+        ("Day", day - datetime.timedelta(days=1), day + datetime.timedelta(days=1)),
+        ("Week", day - datetime.timedelta(weeks=1), day + datetime.timedelta(weeks=1)),
+        ("Month", month(-1), month(1)),
+    )
 
 
 def _day_book_context(request, *, light=False, kit=None):
@@ -1143,8 +1157,7 @@ def _day_book_context(request, *, light=False, kit=None):
         "turn_board": turn_board,
         "waitlist_panel": waitlist_panel,
         "gaps_strip": gaps_strip,
-        "prev_day": day - datetime.timedelta(days=1),
-        "next_day": day + datetime.timedelta(days=1),
+        "day_navigation": _day_navigation(day),
         "today": today,
         "grid_tracks": grid_tracks,
         "day_start_hour": DAY_START_HOUR,
