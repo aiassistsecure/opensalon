@@ -40,6 +40,7 @@ import json
 import urllib.request
 from dataclasses import dataclass, field
 from decimal import Decimal
+from threading import RLock
 
 from django.conf import settings
 from django.db import transaction
@@ -48,6 +49,9 @@ from .deposits import settle_deposit_applications
 from .models import GoDaddyTransaction, Payment, Sale
 from .payments import GoDaddyProvider
 from .sales import finalize_sale
+
+# Embedded tills and reconciliation share a process without SQL row locks.
+_pending_lock = RLock()
 
 DEFAULT_API_BASE = "https://api.godaddy.com"
 DEFAULT_MATCH_WINDOW_MINUTES = 30
@@ -210,7 +214,7 @@ def begin_godaddy_payment(sale, amount=None):
     only what is still due, the reconciler matches that exact
     amount, and the deposit applications settle alongside the
     charge in :func:`reconcile_godaddy`. The amount must be
-    positive and no more than the sale's total.
+    positive and no more than the sale's total plus its tip.
     """
     if sale is None:
         raise ValueError("a sale is required")
@@ -230,7 +234,7 @@ def begin_godaddy_payment(sale, amount=None):
         raise ValueError(
             "cannot start a GoDaddy payment for a non-positive amount"
         )
-    if amount > total:
+    if amount > total + sale.tip:
         raise ValueError("a GoDaddy payment cannot exceed the sale total")
     if sale.payments.filter(
         method=Payment.Method.GODADDY, status=Payment.Status.PENDING
@@ -244,6 +248,35 @@ def begin_godaddy_payment(sale, amount=None):
         status=result.status,
         provider_reference=result.reference or "",
     )
+
+
+def switch_pending_tender(sale_id, appointment, method):
+    """Settle the original ticket and its reserved balance under the new tender."""
+    from .payments import CashProvider, ExternalTenderProvider
+
+    providers = {"cash": CashProvider, "external": ExternalTenderProvider}
+    if method not in providers:
+        raise ValueError("Choose cash or card to switch this pending ticket.")
+    with _pending_lock, transaction.atomic():
+        payment = Payment.objects.select_for_update().filter(
+            sale_id=sale_id, method=Payment.Method.GODADDY, status=Payment.Status.PENDING
+        ).first()
+        if payment is None:
+            raise ValueError("This ticket is no longer awaiting GoDaddy. Check its receipt.")
+        sale = payment.sale
+        if (sale.status != Sale.Status.OPEN or sale.salon_id != appointment.staff_member.salon_id
+                or not sale.items.filter(appointment=appointment).exists()):
+            raise ValueError("This visit has no matching open ticket.")
+        result = providers[method]().charge(payment.amount, reference=f"sale-{sale.pk}")
+        if not result.success:
+            raise ValueError("Tender failed. The ticket is still pending.")
+        payment.method = method
+        payment.status = result.status
+        payment.provider_reference = result.reference
+        payment.save(update_fields=["method", "status", "provider_reference", "updated_at"])
+        settle_deposit_applications(sale)
+        finalize_sale(sale)
+        return sale
 
 
 def _match_window():
@@ -317,7 +350,19 @@ def reconcile_godaddy(salon, client=None, window=None):
         if match is None:
             report.unallocated.append(ledger)
             continue
-        with transaction.atomic():
+        with _pending_lock, transaction.atomic():
+            ledger = GoDaddyTransaction.objects.select_for_update().get(pk=ledger.pk)
+            if ledger.payment_id is not None:
+                continue
+            # The desk may have switched tender since the API feed was read.
+            current = Payment.objects.select_for_update().filter(
+                pk=match.pk, method=Payment.Method.GODADDY, status=Payment.Status.PENDING
+            ).first()
+            if current is None:
+                pending.remove(match)
+                report.unallocated.append(ledger)
+                continue
+            match = current
             match.status = Payment.Status.COMPLETED
             match.provider_reference = charge.transaction_id
             match.save(update_fields=["status", "provider_reference", "updated_at"])

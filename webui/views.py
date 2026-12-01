@@ -2150,6 +2150,14 @@ def _do_checkout(appt, payload, *, lock_rows=False):
     }
     if method != "godaddy" and method not in providers:
         return "unknown tender", None, None
+    if "switch_sale_id" in payload:
+        from checkout.godaddy import switch_pending_tender
+
+        try:
+            sale = switch_pending_tender(int(payload["switch_sale_id"]), appt, method)
+        except (TypeError, ValueError) as exc:
+            return str(exc), None, None
+        return None, sale, None
     gift_card = None
     gift_code = str(payload.get("gift_card_code") or "").strip()
     if gift_code:
@@ -2211,12 +2219,18 @@ def _do_checkout(appt, payload, *, lock_rows=False):
     )
     if Sale.Status.COMPLETED in related_sales.values():
         return "service is already on a completed sale", None, None
-    if related_sales and Payment.objects.filter(
-        sale_id__in=related_sales,
-        method=Payment.Method.GODADDY,
-        status__in=(Payment.Status.PENDING, Payment.Status.COMPLETED),
-    ).exists():
-        return "service is already on a GoDaddy checkout ticket", None, None
+    if related_sales:
+        existing = Payment.objects.filter(
+            sale_id__in=related_sales, method=Payment.Method.GODADDY,
+            status__in=(Payment.Status.PENDING, Payment.Status.COMPLETED),
+        ).first()
+        if existing:
+            can_resume = (
+                len(related_sales) == 1 and existing.status == Payment.Status.PENDING
+                and SaleItem.objects.filter(sale_id=existing.sale_id, appointment=appt).exists()
+            )
+            return ("service is already on a GoDaddy checkout ticket",
+                    None, existing if can_resume else None)
     prices, base_level_id = _price_lookup(salon)
     service_lines = []
     for item in visit:
@@ -2483,7 +2497,11 @@ def day_book_checkout(request):
             )
         error, sale, pending = _do_checkout(appt, payload, lock_rows=lock_rows)
     if error:
-        return JsonResponse({"ok": False, "error": error}, status=400)
+        response = {"ok": False, "error": error}
+        if pending is not None:
+            response.update(sale_id=pending.sale_id, key_in_amount=_price_label(pending.amount),
+                            pending=True)
+        return JsonResponse(response, status=400)
     from checkout.deposits import deposit_amounts_for_sale
     from checkout.giftcards import gift_card_amount_for_sale
     from checkout.packages import package_amount_for_sale

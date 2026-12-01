@@ -2045,7 +2045,7 @@
         var coModal = document.getElementById("checkoutModal");
         if (
           coModal && !coModal.classList.contains("hidden") &&
-          payloads[coState.appt]
+          payloads[coState.appt] && !coState.pending && !coState.busy && !coState.settled
         ) {
           coRender();
           armCheckout();
@@ -2615,6 +2615,22 @@
      Complete disabled — instead of a live sale on a $0 stack
      and a temporary ref the server can only refuse. The
      rename and the payload fetch re-arm it in place. */
+  function showPendingTender() {
+    var pending = coState.pending;
+    var switching = coState.tender !== "godaddy";
+    var tender = coState.tender === "cash" ? "cash" : "salon terminal card";
+    var receipt = coEl("coReceipt");
+    receipt.textContent = "Sale #" + pending.sale_id + " · Balance " + pending.key_in_amount + "\n" +
+      (switching ? "Check that GoDaddy has not charged the guest. Complete only after receiving " +
+        pending.key_in_amount + " by " + tender + "." :
+        "Awaiting Tap to Pay in the GoDaddy app. If the guest has not paid, select Cash or Card.");
+    receipt.classList.remove("hidden");
+    coEl("coComplete").disabled = !switching;
+    coEl("coComplete").textContent = switching ? "Complete · " + tender + " · " + pending.key_in_amount :
+      "Awaiting GoDaddy payment";
+    coEl("coCancel").textContent = "Close";
+  }
+
   function armCheckout() {
     var done = coEl("coComplete");
     var ready = !!(
@@ -2689,12 +2705,15 @@
       b.classList.toggle("active", b.dataset.tender === "cash");
     });
     renderConsultationQuotes([]);
+    coEl("checkoutModal").removeAttribute("data-pending");
+    coEl("checkoutModal").removeAttribute("data-recovered");
     coRender();
     armCheckout();
     coEl("checkoutModal").classList.remove("hidden");
   }
 
   function closeCheckout() {
+    if (coState.busy) return;
     coEl("checkoutModal").classList.add("hidden");
     if (coState.settled) {
       coState.settled = false;
@@ -2804,7 +2823,9 @@
     }
     document.querySelectorAll(".co-tender .seg-item").forEach(function (b) {
       b.addEventListener("click", function () {
+        if (coState.busy || coState.settled) return;
         coState.tender = b.dataset.tender;
+        if (coState.pending) showPendingTender();
         document.querySelectorAll(".co-tender .seg-item").forEach(function (x) {
           x.classList.toggle("active", x === b);
         });
@@ -2883,6 +2904,9 @@
         if (spec.value) lineDiscounts[id] = { mode: spec.mode || "percent", value: String(spec.value) };
       });
       coEl("coErr").classList.add("hidden");
+      if (coState.busy || coState.settled) return;
+      coState.busy = true;
+      coEl("coComplete").disabled = true;
       var restoreSettledPaint = paintSettledLocally();
       fetch(layout.dataset.checkoutUrl, {
         method: "POST",
@@ -2893,6 +2917,7 @@
         body: JSON.stringify({
           appointment_id: coState.appt,
           method: coState.tender,
+          switch_sale_id: coState.pending ? coState.pending.sale_id : undefined,
           products: products,
           service_performers: coState.servicePerformers,
           additional_appointment_ids: Object.keys(coState.additionalAppointments),
@@ -2906,31 +2931,21 @@
       })
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          coState.busy = false;
+          if (data.pending) {
+            restoreSettledPaint();
+            coState.pending = data;
+            coEl("checkoutModal").setAttribute("data-pending", "");
+            if (!data.ok) coEl("checkoutModal").setAttribute("data-recovered", "");
+            showPendingTender();
+            return;
+          }
           if (!data.ok) {
             restoreSettledPaint();
+            coEl("coComplete").disabled = false;
             var err = coEl("coErr");
             err.textContent = data.error || "Checkout failed.";
             err.classList.remove("hidden");
-            return;
-          }
-          if (data.pending) {
-            /* GoDaddy: the ticket is recorded but not settled —
-               the charge happens in the GoDaddy app. Undo the
-               settled paint (the visit is still open), and tell
-               the desk the exact amount to key in. The ticket
-               settles itself when the payment lands. */
-            restoreSettledPaint();
-            var donePending = coEl("coComplete");
-            donePending.disabled = true;
-            donePending.textContent =
-              "Awaiting GoDaddy payment · Sale #" + data.sale_id;
-            coEl("coCancel").textContent = "Close";
-            var prePending = coEl("coReceipt");
-            prePending.textContent =
-              "Key " + data.key_in_amount + " into the GoDaddy app " +
-              "and take Tap to Pay.\nThis ticket settles itself when " +
-              "the payment lands.";
-            prePending.classList.remove("hidden");
             return;
           }
           coState.settled = true;
@@ -2958,6 +2973,8 @@
           }
         })
         .catch(function () {
+          coState.busy = false;
+          coEl("coComplete").disabled = false;
           restoreSettledPaint();
           var err = coEl("coErr");
           err.textContent = "Checkout could not reach the server.";
