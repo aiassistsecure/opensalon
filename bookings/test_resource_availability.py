@@ -80,6 +80,19 @@ class ResourceAvailabilityTests(TestCase):
         self.assertFalse(self._desk(self.cut, at(MONDAY, 10)))
         self.assertFalse(self._desk(self.cut, at(MONDAY, 10, 30)))
 
+    def test_extra_service_holds_resource_only_during_its_line(self):
+        visit = Appointment.objects.get(staff_member=self.staff[1])
+        visit.service = self.plain
+        visit.end = at(MONDAY, 12)
+        visit.additional_services = [{
+            "service_id": self.colour.pk, "service_name": self.colour.name,
+            "minutes": 60, "phases": [0, 60, 0, 0],
+        }]
+        visit.save()
+        self.assertTrue(self._desk(self.cut, at(MONDAY, 10)))
+        self.assertFalse(self._desk(self.cut, at(MONDAY, 11)))
+        self.assertTrue(self._desk(self.cut, at(MONDAY, 12)))
+
     def test_resource_free_times_still_offered(self):
         self.assertTrue(self._desk(self.cut, at(MONDAY, 9)))
         self.assertTrue(self._desk(self.cut, at(MONDAY, 11)))

@@ -14,9 +14,9 @@ from team.models import StaffMember
 class Appointment(StrictConstraints):
     """A booked appointment in the day book.
 
-    One appointment links one client, one staff member, and one
-    service, with a start and an end. Availability/roster logic is
-    not enforced here; this model records the booking itself.
+    One appointment links one client, one staff member, and an ordered
+    service stack, with a single start and end. The primary service
+    remains the appointment's service FK.
     """
 
     class Status(models.TextChoices):
@@ -59,6 +59,10 @@ class Appointment(StrictConstraints):
     # price book still render in the day book, and keeps the name
     # if the service is later removed.
     service_name = models.CharField(max_length=200, blank=True)
+    # Ordered snapshots of the extra services chosen by the desk. Each
+    # records its menu ID, name, total minutes and booked phase lengths.
+    # A single insert saves the whole stack on embedded NEDB.
+    additional_services = models.JSONField(default=list, blank=True)
     start = models.DateTimeField()
     end = models.DateTimeField()
     status = models.CharField(
@@ -138,6 +142,14 @@ class Appointment(StrictConstraints):
     def __str__(self):
         name = self.service.name if self.service else self.service_name
         return f"{self.client} — {name or 'Unknown service'} at {self.start}"
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        appointment = super().from_db(db, field_names, values)
+        # Existing native NEDB documents have no stored key for this column.
+        if "additional_services" in field_names and appointment.additional_services is None:
+            appointment.additional_services = []
+        return appointment
 
 
 class SignedLinkToken(models.Model):

@@ -48,7 +48,8 @@
         '<span class="stack-dot"></span>' +
         '<span class="stack-name">' + esc(item.service) + "</span>" +
         '<span class="stack-dur">' + esc(item.duration_label) + "</span>" +
-        '<span class="stack-price">' + priceBtn(item.id, item.price, item.price_label, item.price_overridden) + "</span></div>";
+        '<span class="stack-price">' + (item.primary === false ? esc(item.price_label || "—") :
+          priceBtn(item.id, item.price, item.price_label, item.price_overridden)) + "</span></div>";
     }).join("");
     var apptNotes = (d.appt_notes.length ? d.appt_notes.map(function (n) {
       return noteBox(n, "appt", d.id);
@@ -260,6 +261,7 @@
     tiles.forEach(function (tile) {
       tile.addEventListener("pointerdown", function (event) {
         if (event.button !== undefined && event.button !== 0) return;
+        if (event.target.closest(".b-resize")) return;
         /* From the first pixel: no native drag, no text
            selection, no page highlight following the gesture. */
         event.preventDefault();
@@ -425,6 +427,200 @@
         tile.addEventListener("pointercancel", onCancel);
         tile.addEventListener("lostpointercapture", onCancel);
       });
+    });
+  }
+
+  var resizePreview = null;
+  var resizePending = new Set();
+
+  function resizeEnd(start, end, minimum) {
+    return Math.max(Math.ceil((start + minimum) / 5) * 5, Math.min(1440, Math.round(end / 5) * 5));
+  }
+
+  function paintResizeHandle(tile, start, end) {
+    var handle = tile.querySelector(".b-resize");
+    var duration = Number(tile.dataset.resizeMinimum) || 5;
+    var enabled = Number.isFinite(start) && Number.isFinite(end) &&
+      start >= 0 && start + duration <= 1440 && end > start && end <= 1440 &&
+      /^[1-9]\d*$/.test(tile.dataset.appt);
+    handle.hidden = !enabled;
+    if (!enabled) return;
+    handle.setAttribute("aria-valuemin", Math.min(end, resizeEnd(start, start, duration)));
+    handle.setAttribute("aria-valuemax", "1440");
+    handle.setAttribute("aria-valuenow", end);
+    handle.setAttribute("aria-valuetext", fmtClock(end % 1440));
+  }
+
+  function paintResize(tile, start, end, span) {
+    tile.style.height = Math.max((end - start) / span * 100, 4) + "%";
+    var label = fmtClock(start % 1440) + " – " + fmtClock(end % 1440);
+    tile.querySelector(".b-time").textContent = label;
+    if (tile.dataset.resizeStart && tile.dataset.resizeEnd) {
+      var aria = tile.getAttribute("aria-label");
+      var title = tile.title;
+      if (tile.dataset.resizeLabel) {
+        if (aria) tile.setAttribute("aria-label", aria.replace(tile.dataset.resizeLabel, label));
+        if (title) tile.title = title.replace(tile.dataset.resizeLabel, label);
+      }
+    }
+    tile.dataset.resizeLabel = label;
+    tile.querySelectorAll(".b-process[data-duration-min]").forEach(function (process) {
+      var duration = end - start, offset = Number(process.dataset.offsetMin);
+      process.style.top = Math.min(100, offset / duration * 100) + "%";
+      process.style.height = Math.max(0, Math.min(Number(process.dataset.durationMin), duration - offset) / duration * 100) + "%";
+    });
+    paintResizeHandle(tile, start, end);
+  }
+
+  function bindResize(tile) {
+    var handle = tile.querySelector(".b-resize");
+    if (!handle) return;
+    paintResizeHandle(tile, Number(tile.dataset.resizeStart), Number(tile.dataset.resizeEnd));
+    handle.addEventListener("click", function (event) {
+      event.stopPropagation();
+    });
+
+    function begin() {
+      if (handle.hidden || resizePreview || resizePending.has(tile.dataset.appt)) return null;
+      var grid = tile.closest(".gridwrap");
+      var layout = tile.closest(".book-layout");
+      if (!grid || !layout || !layout.dataset.resize) return null;
+      var span = (Number(grid.dataset.endHour) - Number(grid.dataset.startHour)) * 60;
+      var height = grid.getBoundingClientRect().height;
+      if (span <= 0 || height <= 0) return null;
+      return {
+        id: Number(tile.dataset.appt), layout: layout, date: layout.dataset.date,
+        start: Number(tile.dataset.resizeStart), before: Number(tile.dataset.resizeEnd),
+        minimum: Number(tile.dataset.resizeMinimum) || 5,
+        originalLabel: tile.querySelector(".b-time").textContent,
+        span: span, minutesPerPixel: span / height,
+      };
+    }
+
+    function preview(play, end) {
+      resizePreview = { id: play.id, end_min: end };
+      var entries = modelDay();
+      if (!filtersActive && entries && entries.some(function (entry) { return entry.id === play.id; })) {
+        repaintDay();
+      } else {
+        tile.dataset.resizeLabel = tile.dataset.resizeLabel || play.originalLabel;
+        paintResize(tile, play.start, end, play.span);
+      }
+    }
+
+    function commit(play, end) {
+      resizePreview = null;
+      if (end === play.before) return;
+      var data = {
+        date: play.date,
+        end_minutes: end,
+        expected_start_minutes: play.start,
+        expected_end_minutes: play.before,
+      };
+      tile.dataset.resizeEnd = String(end);
+      var entries = modelDay();
+      var entry = entries && entries.find(function (item) { return item.id === play.id; });
+      if (!filtersActive && entry && window.OpenSalonShadow && window.OpenSalonShadow.ready) {
+        document.dispatchEvent(new CustomEvent("os:op", {
+          detail: Object.assign({ kind: "resize", id: play.id }, data),
+        }));
+        repaintDay();
+        document.addEventListener("os:drain", function () { refreshRailData(play.id); }, { once: true });
+        return;
+      }
+
+      var key = String(play.id);
+      resizePending.add(key);
+      var token = play.layout.querySelector('input[name="csrfmiddlewaretoken"]');
+      fetch(play.layout.dataset.resize, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": token ? token.value : "",
+        },
+        body: JSON.stringify(Object.assign({ appointment_id: play.id }, data)),
+      }).then(function (response) {
+        return response.json().then(function (result) {
+          if (!response.ok || !result.ok) throw new Error(result.error || "Appointment resize did not save.");
+          if (entry) entry.end_min = entry.resize_end_min = result.end_minutes;
+          if (play.layout === layoutEl && !navigationDate) {
+            tile.dataset.resizeEnd = String(result.end_minutes);
+            if (!filtersActive && entry) repaintDay();
+            else paintResize(tile, play.start, result.end_minutes, play.span);
+            refreshRailData(key);
+            scheduleStoreRefresh();
+          }
+        });
+      }).catch(function (error) {
+        tile.dataset.resizeEnd = String(play.before);
+        if (play.layout === layoutEl && !navigationDate) {
+          paintResize(tile, play.start, play.before, play.span);
+          if (!filtersActive) repaintDay();
+          showDbNotice(error.message || "Appointment resize did not save.");
+          if (!filtersActive) refreshDay(key);
+        }
+      }).finally(function () {
+        resizePending.delete(key);
+      });
+    }
+
+    handle.addEventListener("pointerdown", function (event) {
+      if (event.button !== 0) return;
+      event.stopPropagation();
+      var play = begin();
+      if (!play) return;
+      var pointerId = event.pointerId, initialY = event.clientY, end = play.before;
+      handle.focus({ preventScroll: true });
+      handle.setPointerCapture(pointerId);
+      tile.classList.add("resizing");
+      document.body.classList.add("os-dragging");
+      if (packAbort) packAbort.abort();
+      resizePreview = { id: play.id, end_min: end };
+
+      function move(e) {
+        if (e.pointerId !== pointerId) return;
+        var next = resizeEnd(play.start, play.before + (e.clientY - initialY) * play.minutesPerPixel, play.minimum);
+        if (next === end) return;
+        end = next;
+        preview(play, end);
+      }
+
+      function finish(e) {
+        if (e.pointerId !== pointerId) return;
+        handle.removeEventListener("pointermove", move);
+        handle.removeEventListener("pointerup", finish);
+        handle.removeEventListener("pointercancel", finish);
+        handle.removeEventListener("lostpointercapture", finish);
+        tile.classList.remove("resizing");
+        document.body.classList.remove("os-dragging");
+        if (e.type === "pointerup" && end !== play.before) {
+          commit(play, end);
+        } else {
+          preview(play, play.before);
+          resizePreview = null;
+        }
+      }
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", finish);
+      handle.addEventListener("pointercancel", finish);
+      handle.addEventListener("lostpointercapture", finish);
+    });
+
+    handle.addEventListener("keydown", function (event) {
+      var key = event.key;
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", " ", "Enter"].indexOf(key) === -1) return;
+      event.stopPropagation();
+      event.preventDefault();
+      if (key === " " || key === "Enter") return;
+      var play = begin();
+      if (!play) return;
+      var end = resizeEnd(play.start, key === "Home" ? play.start :
+        key === "End" ? 1440 : play.before + (key === "ArrowUp" || key === "ArrowLeft" ? -5 : 5),
+        play.minimum);
+      if (end === play.before) return;
+      if (packAbort) packAbort.abort();
+      preview(play, end);
+      commit(play, end);
     });
   }
 
@@ -724,6 +920,7 @@
         choose(block, true);
       }
     });
+    bindResize(block);
   }
 
   /* Empty space is operable space (the roster book's gesture,
@@ -1411,6 +1608,10 @@
       el.style.width = "calc(" + info.width + "% - 10px)";
     }
     el.dataset.startMin = String(entry.start_min - 480);
+    el.dataset.resizeStart = String(entry.resize_start_min == null ? entry.start_min : entry.resize_start_min);
+    el.dataset.resizeEnd = String(entry.resize_end_min == null ? entry.end_min : entry.resize_end_min);
+    el.dataset.resizeMinimum = String(entry.resize_min_minutes || 5);
+    paintResizeHandle(el, Number(el.dataset.resizeStart), Number(el.dataset.resizeEnd));
     var dur = entry.end_min - entry.start_min;
     el.classList.toggle("mini", dur < 45 || (info && info.overlap >= 3 && dur < 90));
     el.classList.toggle("micro", dur < 30);
@@ -1453,6 +1654,25 @@
       fmtClock(entry.start_min) + " – " + fmtClock(entry.end_min);
     var timeEl = el.querySelector(".b-time");
     if (timeEl) timeEl.textContent = timeLabel;
+    if (Array.isArray(entry.processing_windows)) {
+      var overlays = el.querySelectorAll(".b-process");
+      entry.processing_windows.forEach(function (window, index) {
+        var overlay = overlays[index];
+        if (!overlay) {
+          overlay = document.createElement("div");
+          overlay.className = "b-process";
+          overlay.setAttribute("aria-hidden", "true");
+          overlay.innerHTML = '<span class="b-process-tag">Processing</span>';
+          el.prepend(overlay);
+        }
+        overlay.dataset.offsetMin = window[0];
+        overlay.dataset.durationMin = window[1];
+        overlay.style.top = Math.min(100, window[0] / dur * 100) + "%";
+        overlay.style.height = Math.max(0, Math.min(window[1], dur - window[0]) / dur * 100) + "%";
+      });
+      Array.from(overlays).slice(entry.processing_windows.length).forEach(function (overlay) { overlay.remove(); });
+      el.classList.toggle("has-processing", !!entry.processing_windows.length);
+    }
     var clientEl = el.querySelector(".b-client");
     if (clientEl) clientEl.textContent = entry.client;
     var svcEl = el.querySelector(".b-service");
@@ -1502,7 +1722,8 @@
       '<span class="b-ico" aria-hidden="true"></span></div>' +
       '<div class="b-main"><div class="b-client"></div>' +
       '<span class="b-svc-inline"></span></div>' +
-      '<div class="b-services"><div class="b-service"></div></div>';
+      '<div class="b-services"><div class="b-service"></div></div>' +
+      '<span class="b-resize" role="slider" tabindex="0" aria-label="Appointment end time" aria-orientation="vertical" hidden></span>';
     bindBlock(el);
     bindDrag(el);
     return el;
@@ -1510,14 +1731,22 @@
 
   function effectiveEntries() {
     var entries = modelDay();
-    if (!entries || !dragPreview) return entries;
+    if (!entries || (!dragPreview && !resizePreview)) return entries;
     return entries.map(function (e) {
+      if (resizePreview && e.id === resizePreview.id) {
+        return Object.assign({}, e, {
+          end_min: resizePreview.end_min, resize_end_min: resizePreview.end_min,
+        });
+      }
+      if (!dragPreview) return e;
       if (e.id !== dragPreview.id) return e;
       var dur = e.end_min - e.start_min;
       return Object.assign({}, e, {
         staff_id: dragPreview.staff_id,
         start_min: dragPreview.start_min,
         end_min: dragPreview.start_min + dur,
+        resize_start_min: dragPreview.start_min,
+        resize_end_min: dragPreview.start_min + dur,
       });
     });
   }
@@ -1841,6 +2070,8 @@
       found.staff_id = staffId;
       found.start_min = startMin;
       found.end_min = startMin + dur;
+      found.resize_start_min = startMin;
+      found.resize_end_min = found.end_min;
     }
     document.dispatchEvent(new CustomEvent("os:op", {
       detail: {
@@ -1874,6 +2105,10 @@
         e.staff_id = doc.staff_id;
         e.start_min = doc.start_min;
         e.end_min = doc.end_min;
+        e.resize_start_min = doc.resize_start_min;
+        e.resize_end_min = doc.resize_end_min;
+        e.resize_min_minutes = doc.resize_min_minutes;
+        e.processing_windows = doc.processing_windows;
         e.status = doc.status;
         e.amount = doc.amount;
         e.price_label = doc.price_label;
@@ -2266,9 +2501,10 @@
 
   function coServiceLines(details) {
     if (!details) return [];
-    return (details.stack || []).concat((details.additional_services || []).filter(function (item) {
+    var selected = (details.additional_services || []).filter(function (item) {
       return coState.additionalAppointments[item.id];
-    }));
+    }).flatMap(function (item) { return item.lines || [item]; });
+    return (details.stack || []).concat(selected);
   }
 
   function coTotal() { return coTotals().total; }
@@ -2289,7 +2525,7 @@
     var quotes = coEl("coQuotes");
     quotes.replaceChildren();
     lines.forEach(function (line) {
-      var card = payloads[line.id];
+      var card = line.primary === false ? null : payloads[line.appointment_id || line.id];
       (card && card.appt_notes || []).forEach(function (note) {
         if (!note.body.startsWith(quotePrefix)) return;
         var row = document.createElement("p");
@@ -2501,7 +2737,13 @@
       if (field.checked) coState.additionalAppointments[id] = true;
       else {
         delete coState.additionalAppointments[id];
-        delete coState.servicePerformers[id];
+        var optional = (payloads[coState.appt].additional_services || []).find(function (item) {
+          return String(item.id) === id;
+        });
+        (optional && optional.lines || [{id: id}]).forEach(function (line) {
+          delete coState.servicePerformers[line.id];
+          delete coState.lineDiscounts[line.id];
+        });
       }
       coRender();
       var checkbox = coEl("coExtraServices").querySelector('[data-co-include="' + id + '"]');
@@ -2885,8 +3127,9 @@
     });
   }
   var pickedClient = null;
-  var pickedService = null;
+  var pickedServices = [];
   var servicesCache = [];
+  var memberLevels = {};
   var optionsLoaded = false;
   var searchTimer = null;
 
@@ -2904,6 +3147,7 @@
       for (var i = 0; i < sel.options.length; i++) {
         if (sel.options[i].value === String(p.member)) {
           sel.selectedIndex = i;
+          renderPickedServices();
           break;
         }
       }
@@ -2921,7 +3165,12 @@
     if (!optionsLoaded) loadOptions();
     $("bkSearch").focus();
   }
-  function hide() { modal.classList.add("hidden"); }
+  function hide() {
+    modal.classList.add("hidden");
+    pickedServices = [];
+    $("bkServiceSearch").value = "";
+    renderPickedServices();
+  }
 
   function loadOptions() {
     fetch("/daybook/book/options/")
@@ -2929,9 +3178,11 @@
       .then(function (data) {
         optionsLoaded = true;
         $("bkMember").innerHTML = data.members.map(function (m) {
+          memberLevels[m.id] = m.level_id;
           return '<option value="' + m.id + '">' + esc(m.name) + "</option>";
         }).join("");
         servicesCache = data.services || [];
+        renderPickedServices();
         if ($("bkServiceSearch").value.trim()) renderServiceResults();
         if (data.today && !$("bkDate").value) $("bkDate").value = data.today;
         applyPrefill();
@@ -2952,7 +3203,7 @@
       $("bkUnpick").addEventListener("click", function () { setPicked(null); });
       /* The flow folds forward: client chosen, the service
          search is the next step — put the cursor there. */
-      if (!pickedService) $("bkServiceSearch").focus();
+      if (!pickedServices.length) $("bkServiceSearch").focus();
     } else {
       box.classList.add("hidden");
       box.innerHTML = "";
@@ -2997,23 +3248,31 @@
   /* Services are searched, not scrolled: the menu is already on
      the box (the options payload), so matching is local and
      instant — every token must land in the name or the category. */
-  function setPickedService(service) {
-    pickedService = service;
+  function serviceMinutes(service) {
+    var level = memberLevels[$("bkMember").value];
+    var override = service.minutes_by_level && service.minutes_by_level[level];
+    return Number(override || service.minutes) || 60;
+  }
+
+  function totalServiceMinutes() {
+    return pickedServices.reduce(function (total, service) {
+      return total + serviceMinutes(service);
+    }, 0);
+  }
+
+  function renderPickedServices() {
     var box = $("bkServicePicked");
-    if (service) {
-      box.innerHTML = "<span>" + esc(service.name) +
-        (service.minutes ? " · " + service.minutes + "m" : "") +
-        '</span><button type="button" id="bkServiceUnpick" aria-label="Clear service">✕</button>';
-      box.classList.remove("hidden");
-      $("bkServiceResults").classList.add("hidden");
-      $("bkServiceUnpick").addEventListener("click", function () {
-        setPickedService(null);
-        $("bkServiceSearch").focus();
-      });
-    } else {
-      box.classList.add("hidden");
-      box.innerHTML = "";
-    }
+    box.innerHTML = pickedServices.map(function (service, index) {
+      return '<li><div class="book-picked"><span>' + esc(service.name) +
+        " · " + serviceMinutes(service) + " min" +
+        '</span><button type="button" data-service-index="' + index +
+        '" aria-label="Remove ' + esc(service.name) + '">Remove</button></div></li>';
+    }).join("");
+    box.classList.toggle("hidden", !pickedServices.length);
+    $("bkServiceTotal").textContent = pickedServices.length
+      ? pickedServices.length + (pickedServices.length === 1 ? " service" : " services") +
+        " · " + totalServiceMinutes() + " min total"
+      : "";
   }
 
   function renderServiceResults() {
@@ -3022,37 +3281,58 @@
     if (!q) { box.classList.add("hidden"); return; }
     var tokens = q.split(/\s+/);
     var hits = servicesCache.filter(function (s) {
+      if (pickedServices.some(function (picked) { return picked.id === s.id; })) return false;
       var hay = (s.name + " " + (s.category || "")).toLowerCase();
       return tokens.every(function (t) { return hay.indexOf(t) !== -1; });
     }).slice(0, 10);
     if (!hits.length) {
-      box.innerHTML = '<p class="book-noresults">No service matches that — the full menu lives in the price book.</p>';
+      box.innerHTML = '<p class="book-noresults">No matching services to add.</p>';
     } else {
       box.innerHTML = hits.map(function (s) {
         return '<button type="button" class="book-result" data-id="' + s.id + '">' +
           esc(s.name) + "<span>" + esc(s.category || "") +
-          (s.minutes ? " · " + s.minutes + "m" : "") + "</span></button>";
+          " · " + serviceMinutes(s) + " min</span></button>";
       }).join("");
     }
     box.classList.remove("hidden");
   }
 
-  $("bkServiceSearch").addEventListener("input", function () {
-    setPickedService(null);
+  $("bkServiceSearch").addEventListener("input", renderServiceResults);
+  $("bkServiceSearch").addEventListener("focus", renderServiceResults);
+  $("bkMember").addEventListener("change", function () {
+    renderPickedServices();
     renderServiceResults();
   });
-  $("bkServiceSearch").addEventListener("focus", renderServiceResults);
+  $("bkServiceSearch").addEventListener("keydown", function (event) {
+    if (event.key !== "ArrowDown") return;
+    var results = $("bkServiceResults");
+    var first = results.querySelector("button");
+    if (first && !results.classList.contains("hidden")) {
+      event.preventDefault();
+      first.focus();
+    }
+  });
   $("bkServiceResults").addEventListener("click", function (event) {
     var btn = event.target.closest(".book-result");
     if (!btn) return;
-    var id = parseInt(btn.dataset.id, 10);
-    for (var i = 0; i < servicesCache.length; i++) {
-      if (servicesCache[i].id === id) {
-        setPickedService(servicesCache[i]);
-        $("bkServiceSearch").value = servicesCache[i].name;
-        break;
-      }
-    }
+    var service = servicesCache.find(function (s) { return String(s.id) === btn.dataset.id; });
+    if (!service || pickedServices.some(function (picked) { return picked.id === service.id; })) return;
+    pickedServices.push(service);
+    $("bkServiceSearch").value = "";
+    renderPickedServices();
+    renderServiceResults();
+    $("bkServiceSearch").focus();
+  });
+  $("bkServicePicked").addEventListener("click", function (event) {
+    var button = event.target.closest("button[data-service-index]");
+    if (!button) return;
+    var index = Number(button.dataset.serviceIndex);
+    pickedServices.splice(index, 1);
+    renderPickedServices();
+    renderServiceResults();
+    var buttons = $("bkServicePicked").querySelectorAll("button");
+    var remaining = buttons[Math.min(index, buttons.length - 1)];
+    (remaining || $("bkServiceSearch")).focus();
   });
 
   function fail(message) {
@@ -3063,9 +3343,11 @@
 
   $("bookSave").addEventListener("click", function () {
     $("bkErr").classList.add("hidden");
+    var selectedServiceIds = pickedServices.map(function (service) { return service.id; });
     var payload = {
       staff_member_id: parseInt($("bkMember").value, 10),
-      service_id: pickedService ? pickedService.id : NaN,
+      service_id: selectedServiceIds[0],
+      service_ids: selectedServiceIds,
       date: $("bkDate").value,
       time: $("bkTime").value,
     };
@@ -3085,7 +3367,8 @@
       fail("Pick a client from the search, or add a new client.");
       return;
     }
-    if (!pickedService) { fail("Pick a service — search and tap one."); return; }
+    if (!pickedServices.length) { fail("Add at least one service."); return; }
+    if (!payload.staff_member_id) { fail("Choose a stylist."); return; }
     if (!payload.date || !payload.time) { fail("Pick a date and a start time."); return; }
     /* The founder's law, on the last write that still waited:
        a booking is a store play first. On the day book with
@@ -3105,9 +3388,13 @@
        and its entry replaces the doc whole when it lands. */
     var tp = payload.time.split(":");
     var startMin = (parseInt(tp[0], 10) || 0) * 60 + (parseInt(tp[1], 10) || 0);
-    var endMin = startMin + (pickedService.minutes || 60);
+    var endMin = startMin + totalServiceMinutes();
+    if (pickedServices.length > 1 && endMin >= 24 * 60) {
+      fail("Choose an earlier start so all services finish before midnight.");
+      return;
+    }
     var fmtT = function (mins) {
-      var h = Math.floor(mins / 60), m = mins % 60;
+      var h = Math.floor(mins / 60) % 24, m = mins % 60;
       var ap = h >= 12 ? "PM" : "AM", h12 = h % 12 || 12;
       return m
         ? h12 + ":" + String(m).padStart(2, "0") + " " + ap
@@ -3118,8 +3405,8 @@
         ? pickedClient.name
         : (payload.new_client.first_name + " " +
            payload.new_client.last_name).trim(),
-      service: pickedService.name,
-      cat: (pickedService.category || "")
+      service: pickedServices.map(function (service) { return service.name; }).join(" + "),
+      cat: (pickedServices[0].category || "")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-+|-+$/g, "") || "misc",
@@ -3199,6 +3486,7 @@
       hide();
     }
     var tokenEl = modal.querySelector('input[name="csrfmiddlewaretoken"]');
+    $("bookSave").disabled = true;
     fetch("/daybook/book/", {
       method: "POST",
       headers: {
@@ -3249,6 +3537,8 @@
       } else {
         fail("That booking did not save — try again.");
       }
+    }).finally(function () {
+      $("bookSave").disabled = false;
     });
   });
 

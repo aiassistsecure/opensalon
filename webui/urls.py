@@ -12,6 +12,7 @@ urlpatterns = [
     path("daybook/fragment/", views.day_book_fragment, name="daybook_fragment"),
     path("daybook/history/<int:appointment_id>/", views.day_book_history, name="daybook_history"),
     path("daybook/modifications/", modifications.appointment_modifications, name="appointment_modifications"),
+    path("daybook/resize/", views.day_book_resize, name="daybook_resize"),
     path("daybook/move/", views.day_book_move, name="daybook_move"),
     path("daybook/status/", views.day_book_status, name="daybook_status"),
     path("daybook/book/", views.day_book_book, name="daybook_book"),

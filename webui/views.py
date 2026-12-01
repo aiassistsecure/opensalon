@@ -41,7 +41,8 @@ from django.utils.text import slugify
 from django.views.decorators.clickjacking import xframe_options_exempt
 from django.views.decorators.http import require_POST
 
-from bookings.availability import _phase_durations, _tz
+from bookings.availability import _phase_durations, _tz, appointment_phases
+from bookings.daybook import appointment_service_label
 from bookings.daybook import blocks_for_day as feed_blocks_for_day
 from bookings.daybook import (
     day_appointments, load_day_appointments, sale_state_from, sale_states_for_day,
@@ -254,42 +255,24 @@ def _phase_segments(appt, price, start, end):
     on file, or an effective processing time of 0 — those blocks
     render exactly as they did before PT-3.
     """
-    if appt is None or appt.service is None:
+    if appt is None or end <= start:
         return []
-    apply_m, hands_m, process_m, finish_m = _phase_durations(
-        appt.service, price
-    )
-    if process_m <= 0:
+    phases = list(appointment_phases(appt, price))
+    if not any(name == "process" for _, name, *_ in phases):
         return []
-    total = (end - start).total_seconds() / 60
-    if total <= 0:
-        return []
+    labels = {"apply": "Application", "hands-on": "Hands-on", "process": "Processing", "finish": "Finishing"}
     segments = []
-    offset = 0
-    for name, label, minutes in (
-        ("apply", "Application", apply_m),
-        ("hands-on", "Hands-on", hands_m),
-        ("process", "Processing", process_m),
-        ("finish", "Finishing", finish_m),
-    ):
-        if minutes:
-            seg_start = start + datetime.timedelta(minutes=offset)
-            seg_end = seg_start + datetime.timedelta(minutes=minutes)
-            segments.append(
-                {
-                    "name": name,
-                    "label": label,
-                    "minutes": minutes,
-                    "is_process": name == "process",
-                    "top": round(offset / total * 100, 2),
-                    "height": round(minutes / total * 100, 2),
-                    "time_label": (
-                        f"{_fmt_time(seg_start.time())} – "
-                        f"{_fmt_time(seg_end.time())}"
-                    ),
-                }
-            )
-        offset += minutes
+    for _, name, begin, stop, scheduled in phases:
+        offset = (begin - start).total_seconds() / 60
+        minutes = (stop - begin).total_seconds() / 60
+        segments.append({
+            "name": name, "label": labels[name], "minutes": int(minutes),
+            "offset_minutes": offset, "scheduled_minutes": scheduled, "is_process": name == "process",
+            "top": round(100 * (begin - start) / (end - start), 2),
+            "height": round(100 * (stop - begin) / (end - start), 2),
+            "time_label": f"{_fmt_time(begin.astimezone(start.tzinfo).time())} – "
+                          f"{_fmt_time(stop.astimezone(start.tzinfo).time())}",
+        })
     return segments
 
 
@@ -599,39 +582,46 @@ def _day_book_context(request, *, light=False, kit=None):
                     {"id": note.pk, "body": note.body}
                 )
 
-        def rail_service_line(item, amount):
+        def rail_service_line(item, service_line):
+            key, _, name, minutes, amount = service_line
+            primary = key == str(item.pk)
             return {
-                "id": item.pk,
-                "service": item.service.name if item.service else item.service_name,
+                "id": item.pk if primary else key,
+                "appointment_id": item.pk,
+                "primary": primary,
+                "service": name,
                 "staff_id": item.staff_member_id,
                 "staff_name": item.staff_member.display_name,
                 "time_label": _fmt_time(item.start.astimezone(tz).time()),
-                "duration_label": _duration_label(
-                    int((item.end - item.start).total_seconds() // 60)
-                ),
+                "duration_label": _duration_label(minutes),
                 "price_label": _price_label(amount),
                 "price": str(amount) if amount is not None else "",
-                "price_overridden": item.price_override is not None,
+                "price_overridden": primary and item.price_override is not None,
             }
 
         def rail_payload(appt, block):
             visit = visits[appt.pk]
             stack, stack_minutes, stack_total = [], 0, Decimal("0")
             for item in visit:
-                amount = amount_for(item)
-                minutes = int((item.end - item.start).total_seconds() // 60)
-                stack_minutes += minutes
-                if amount is not None:
-                    stack_total += amount
-                line = rail_service_line(item, amount)
-                line["current"] = item.pk == appt.pk
-                stack.append(line)
+                for service_line in _priced_appointment_services(item, prices, base_level_id):
+                    _, _, _, minutes, amount = service_line
+                    stack_minutes += minutes
+                    if amount is not None:
+                        stack_total += amount
+                    line = rail_service_line(item, service_line)
+                    line["current"] = item.pk == appt.pk
+                    stack.append(line)
             visit_ids = {item.pk for item in visit}
-            additional_services = [
-                rail_service_line(item, amount_for(item))
-                for item in checkout_candidates.get(appt.pk, ())
-                if item.pk not in visit_ids
-            ]
+            additional_services = []
+            for item in checkout_candidates.get(appt.pk, ()):
+                if item.pk in visit_ids:
+                    continue
+                lines = list(_priced_appointment_services(item, prices, base_level_id))
+                optional = rail_service_line(item, lines[0])
+                optional["service"] = appointment_service_label(item)
+                optional["price_label"] = _price_label(amount_for(item))
+                optional["lines"] = [rail_service_line(item, line) for line in lines]
+                additional_services.append(optional)
             client = appt.client
             visit_deposit = sum(
                 (
@@ -639,6 +629,9 @@ def _day_book_context(request, *, light=False, kit=None):
                     for item in visit
                 ),
                 Decimal("0"),
+            )
+            primary_amount = next(
+                line["price"] for line in stack if line["current"] and line["primary"]
             )
             return {
                 "id": appt.pk,
@@ -695,12 +688,8 @@ def _day_book_context(request, *, light=False, kit=None):
                 "stylist_level": appt.staff_member.staff_level.name
                 if appt.staff_member.staff_level_id
                 else "",
-                "price_label": _price_label(amount_for(appt)),
-                "price": (
-                    str(amount_for(appt))
-                    if amount_for(appt) is not None
-                    else ""
-                ),
+                "price_label": _price_label(Decimal(primary_amount)) if primary_amount else "",
+                "price": primary_amount,
                 "price_overridden": appt.price_override is not None,
                 "salon_name": salon.name,
                 "appt_notes": appt_notes.get(appt.pk, []),
@@ -832,6 +821,9 @@ def _day_book_context(request, *, light=False, kit=None):
                             4.0,
                         ),
                         "time_label": f"{_fmt_time(start.time())} – {_fmt_time(end.time())}",
+                        "resize_start_minutes": start.hour * 60 + start.minute,
+                        "resize_end_minutes": (end.date() - start.date()).days * 1440 + end.hour * 60 + end.minute,
+                        "resize_min_minutes": _resize_minimum(appt) if appt else 5,
                         "segments": segments,
                         "has_processing": process_seg is not None,
                         "process_label": (
@@ -976,7 +968,7 @@ def _day_book_context(request, *, light=False, kit=None):
                             ),
                             "client_name": tile["client_name"],
                             "services": [
-                                (a.service.name if a.service else a.service_name)
+                                appointment_service_label(a)
                                 for a in v
                             ],
                             "price_label": (
@@ -1467,7 +1459,7 @@ def day_book_history(request, appointment_id):
     tz = _tz(salon)
     appointments = (
         Appointment.objects.filter(client_id=client_id, staff_member_id__in=staff)
-        .only("staff_member", "service", "service_name", "start", "status")
+        .only("staff_member", "service", "service_name", "additional_services", "start", "status")
         .prefetch_related("staff_member", "service")
         .order_by("-start", "-pk")[:6]
     )
@@ -1477,16 +1469,57 @@ def day_book_history(request, appointment_id):
         history.append({
             "date_label": _fmt_date_label(local_start),
             "time_label": _fmt_time(local_start.time()),
-            "service": (
-                appointment.service.name if appointment.service_id
-                else appointment.service_name
-            ),
+            "service": appointment_service_label(appointment),
             "stylist": appointment.staff_member.display_name,
             "status_label": appointment.get_status_display(),
         })
     response = render(request, "webui/_rail_history.html", {"history": history})
     response["Cache-Control"] = "private, no-store"
     return response
+
+
+def _resize_minimum(appt):
+    extras = appt.additional_services or []
+    if extras:
+        return extras[-1].get("offset_minutes", 0) + 5
+    return 5
+
+
+def _resize_appointment(appt, data):
+    tz = _tz(appt.staff_member.salon)
+    start = appt.start.astimezone(tz)
+    midnight = datetime.datetime.combine(start.date(), datetime.time.min, tzinfo=tz)
+    end = appt.end.astimezone(tz)
+    before = int((end - midnight).total_seconds() // 60)
+    target = data.get("end_minutes")
+    if type(target) is not int or not 0 < target <= 1440 or target % 5:
+        return {"error": "Choose an end time on the five-minute grid."}, 400
+    if (data.get("date") != start.date().isoformat() or
+            data.get("expected_start_minutes") != start.hour * 60 + start.minute or
+            not 0 < before <= 1440 or appt.status in ("cancelled", "no_show")):
+        return {"error": "This appointment changed. Refresh the Daybook."}, 409
+    new_end = midnight + datetime.timedelta(minutes=target)
+    if new_end - start < datetime.timedelta(minutes=_resize_minimum(appt)):
+        return {"error": "Leave at least five minutes for the final service."}, 400
+    if target != before:
+        if data.get("expected_end_minutes") != before or not Appointment.objects.filter(
+            pk=appt.pk, start=appt.start, end=appt.end, updated_at=appt.updated_at,
+        ).update(end=new_end, updated_at=timezone.now()):
+            return {"error": "This appointment changed. Refresh the Daybook."}, 409
+    return {"ok": True, "end_minutes": target}, 200
+
+
+@require_POST
+def day_book_resize(request):
+    try:
+        data = json.loads(request.body)
+        appt = Appointment.objects.select_related("staff_member__salon").get(pk=int(data["appointment_id"]))
+    except (ValueError, TypeError, KeyError, UnicodeDecodeError):
+        return JsonResponse({"error": "Invalid appointment."}, status=400)
+    except Appointment.DoesNotExist:
+        return JsonResponse({"error": "Appointment no longer available."}, status=404)
+    result, status = _resize_appointment(appt, data)
+    return JsonResponse(result, status=status)
 
 
 @require_POST
@@ -1755,6 +1788,9 @@ def day_book_apply(request):
             ).first()
             if appt is None:
                 result["error"] = "no such appointment"
+            elif kind == "resize":
+                outcome, _ = _resize_appointment(appt, op)
+                result.update(outcome)
             elif kind == "move":
                 salon = appt.staff_member.salon
                 member = StaffMember.objects.filter(
@@ -1982,9 +2018,9 @@ def _lock_checkout_visit(appt, visit, additional_ids):
     return current
 
 
-def _checkout_service_performers(salon, visit, raw_assignments):
+def _checkout_service_performers(salon, service_lines, raw_assignments):
     """Resolve optional service-line overrides before any sale is written."""
-    by_appointment = {str(item.pk): item.staff_member_id for item in visit}
+    by_appointment = {key: item.staff_member_id for item, key, *_ in service_lines}
     if raw_assignments is None:
         return by_appointment
     if not isinstance(raw_assignments, dict):
@@ -2159,24 +2195,21 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         status__in=(Payment.Status.PENDING, Payment.Status.COMPLETED),
     ).exists():
         return "service is already on a GoDaddy checkout ticket", None, None
+    prices, base_level_id = _price_lookup(salon)
+    service_lines = []
+    for item in visit:
+        for key, service_id, name, _, amount in _priced_appointment_services(
+            item, prices, base_level_id
+        ):
+            if amount is None:
+                return f"unpriced service on the visit: {name or 'service'}", None, None
+            service_lines.append((item, key, service_id, name, amount))
     try:
         performers = _checkout_service_performers(
-            salon, visit, payload.get("service_performers")
+            salon, service_lines, payload.get("service_performers")
         )
     except ValueError as exc:
         return str(exc), None, None
-    prices, base_level_id = _price_lookup(salon)
-    service_lines = []
-    for a in visit:
-        amount = _amount_for(a, prices, base_level_id)
-        if amount is None:
-            return (
-                f"unpriced service on the visit: "
-                f"{a.service_name or 'service'}",
-                None,
-                None,
-            )
-        service_lines.append((a, amount))
     product_lines = []
     for raw in payload.get("products") or []:
         try:
@@ -2202,21 +2235,24 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         if not isinstance(raw_line_discounts, dict):
             raise ValueError("bad discount")
         service_discounts = {}
-        for a, amount in service_lines:
+        discount_services = Service.objects.in_bulk(
+            {service_id for _, _, service_id, _, _ in service_lines if service_id is not None}
+        ) if want_membership else {}
+        for a, key, service_id, _, amount in service_lines:
             discount = Decimal("0")
             membership = None
             if want_membership:
                 membership, discount = membership_discount(
-                    appt.client, a.service, amount
+                    appt.client, discount_services.get(service_id), amount
                 )
             manual = _till_discount(
-                raw_line_discounts.get(str(a.pk)), amount
+                raw_line_discounts.get(key), amount
             )
             if discount + manual > amount:
                 raise ValueError(
                     "discount_amount must not exceed the amount it discounts"
                 )
-            service_discounts[a.pk] = (membership, discount + manual, discount)
+            service_discounts[key] = (membership, discount + manual, discount)
         product_discounts = []
         raw_products = payload.get("products") or []
         for (product, qty), raw in zip(product_lines, raw_products):
@@ -2232,7 +2268,7 @@ def _do_checkout(appt, payload, *, lock_rows=False):
                 _till_discount(spec, product.price * qty)
             )
         gross = sum(
-            (amount for _a, amount in service_lines), Decimal("0")
+            (amount for _, _, _, _, amount in service_lines), Decimal("0")
         ) + sum(
             (p.price * qty for p, qty in product_lines), Decimal("0")
         )
@@ -2249,9 +2285,8 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         return str(exc), None, None
     sale = Sale.objects.create(salon=salon, client=appt.client)
     appt_line_total = Decimal("0")
-    for a, amount in service_lines:
-        description = a.service.name if a.service else a.service_name
-        membership, discount, membership_part = service_discounts[a.pk]
+    for a, key, service_id, description, amount in service_lines:
+        membership, discount, membership_part = service_discounts[key]
         if membership_part > 0:
             percent = membership.template.discount_percent
             percent_label = (
@@ -2264,15 +2299,15 @@ def _do_checkout(appt, payload, *, lock_rows=False):
         SaleItem.objects.create(
             sale=sale,
             kind=SaleItem.Kind.SERVICE,
-            service=a.service,
+            service_id=service_id,
             appointment=a,
-            performed_by_id=performers[str(a.pk)],
+            performed_by_id=performers[key],
             description=description,
             unit_price=amount,
             quantity=1,
             discount_amount=discount,
         )
-        if a.pk == appt.pk:
+        if key == str(appt.pk):
             appt_line_total = amount - discount
     for (product, qty), product_discount in zip(
         product_lines, product_discounts
@@ -2641,18 +2676,50 @@ def _price_lookup(salon):
     return prices, (base_level.pk if base_level is not None else None)
 
 
+def _service_price(service_id, level_id, prices, base_level_id):
+    amount = prices.get((service_id, level_id))
+    if amount is None and base_level_id is not None:
+        amount = prices.get((service_id, base_level_id))
+    return amount
+
+
+def _priced_appointment_services(appt, prices, base_level_id):
+    """Yield stable line key, catalog ID, display name, minutes and price."""
+    level_id = appt.staff_member.staff_level_id
+    extras = appt.additional_services or []
+    minutes = (appt.end - appt.start) // datetime.timedelta(minutes=1)
+    primary_minutes = extras[0].get("offset_minutes", minutes - sum(line["minutes"] for line in extras)) if extras else minutes
+    primary_price = (
+        appt.price_override if appt.price_override is not None else
+        _service_price(appt.service_id, level_id, prices, base_level_id)
+    )
+    yield (
+        str(appt.pk), appt.service_id,
+        appt.service.name if appt.service else appt.service_name,
+        primary_minutes, primary_price,
+    )
+    for position, line in enumerate(extras, start=1):
+        service_id = line["service_id"]
+        duration = line["minutes"]
+        if position == len(extras) and "offset_minutes" in line:
+            duration = minutes - line["offset_minutes"]
+        yield (
+            f"{appt.pk}:{position}", service_id, line["service_name"], duration,
+            _service_price(service_id, level_id, prices, base_level_id),
+        )
+
+
 def _amount_for(appt, prices, base_level_id):
-    if appt.price_override is not None:
+    if not appt.additional_services and appt.price_override is not None:
         # The client card set this visit's price: it wins over
         # every book row, everywhere the amount is read.
         return appt.price_override
-    amount = prices.get((appt.service_id, appt.staff_member.staff_level_id))
-    if amount is None and base_level_id is not None:
-        # No row at the stylist's own level: price at the service's
-        # Base (menu) row rather than not at all.
-        amount = prices.get((appt.service_id, base_level_id))
-    return amount
-
+    if not appt.additional_services:
+        return _service_price(appt.service_id, appt.staff_member.staff_level_id, prices, base_level_id)
+    amounts = [
+        line[4] for line in _priced_appointment_services(appt, prices, base_level_id)
+    ]
+    return None if None in amounts else sum(amounts, Decimal("0"))
 
 def _first_salon():
     return Salon.objects.order_by("id").first()
@@ -2783,8 +2850,7 @@ def my_day(request):
                 f"{n.appointment.client.first_name} "
                 f"{n.appointment.client.last_name}"
             ).strip(),
-            "service": n.appointment.service_name
-            or (n.appointment.service.name if n.appointment.service else ""),
+            "service": appointment_service_label(n.appointment),
             "time": _fmt_time(n.appointment.start.astimezone(tz).time()),
         }
         for n in unseen
@@ -2827,26 +2893,37 @@ def day_book_book_options(request):
     if salon is None:
         return JsonResponse({"members": [], "services": [], "today": ""})
     tz = _tz(salon)
-    members = [
-        {"id": m.pk, "name": m.display_name}
-        for m in StaffMember.objects.filter(salon=salon, active=True).order_by(
-            "display_name"
+    members = list(StaffMember.objects.filter(salon=salon, active=True).order_by("display_name"))
+    menu = list(
+        Service.objects.filter(category__salon=salon, active=True)
+        .select_related("category")
+        .order_by("category__sort_order", "category__name", "name")
+    )
+    service_by_id = {service.pk: service for service in menu}
+    level_ids = {member.staff_level_id for member in members if member.staff_level_id}
+    durations = {}
+    for price in ServicePrice.objects.filter(
+        service_id__in=service_by_id, staff_level_id__in=level_ids,
+    ):
+        durations.setdefault(price.service_id, {})[price.staff_level_id] = sum(
+            _desk_booking_phases(service_by_id[price.service_id], price)
         )
-    ]
     services = [
         {
             "id": s.pk,
             "name": s.name,
-            "minutes": s.service_minutes,
+            "minutes": sum(_desk_booking_phases(s)),
+            "minutes_by_level": durations.get(s.pk, {}),
             "category": s.category.name if s.category_id else "",
         }
-        for s in Service.objects.filter(category__salon=salon)
-        .select_related("category")
-        .order_by("category__sort_order", "category__name", "name")
+        for s in menu
     ]
     return JsonResponse(
         {
-            "members": members,
+            "members": [
+                {"id": member.pk, "name": member.display_name, "level_id": member.staff_level_id}
+                for member in members
+            ],
             "services": services,
             "today": timezone.now().astimezone(tz).date().isoformat(),
         }
@@ -3001,30 +3078,59 @@ def day_book_client_search(request):
     )
 
 
-def _create_twin(member, service, start, client, first, last, phone):
+def _desk_booking_phases(service, price=None):
+    phases = tuple(minutes or 0 for minutes in _phase_durations(service, price))
+    return phases if any(phases) else (0, 60, 0, 0)
+
+
+def _desk_booking_pk(value):
+    if type(value) not in (int, str) or not str(value).isdecimal():
+        raise ValueError
+    pk = int(value)
+    if not 0 < pk < 2**63:
+        raise ValueError
+    return pk
+
+
+def _desk_service_ids(payload):
+    raw_ids = payload.get("service_ids", [payload.get("service_id")])
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise ValueError
+    service_ids = [_desk_booking_pk(value) for value in raw_ids]
+    if len(set(service_ids)) != len(service_ids):
+        raise ValueError
+    if "service_id" in payload and _desk_booking_pk(payload["service_id"]) != service_ids[0]:
+        raise ValueError
+    return service_ids
+
+
+def _create_twin(member, service_ids, start, client, first, last, phone):
     """The replay guard for store-born bookings.
 
     A create play's ack can die with its tab; the durable queue
     then re-sends a birth the node already delivered. An
-    appointment for the same stylist, service and start,
+    appointment for the same stylist, ordered services and start,
     created moments ago for the same client (or for a client
     created moments ago with the same name and phone), IS that
     birth — the drain is answered with the original, never a
     twin. The note ops' replay guard, carried to creates."""
     recent = timezone.now() - datetime.timedelta(minutes=15)
     qs = Appointment.objects.filter(
-        staff_member=member, service=service, start=start,
+        staff_member=member, service_id=service_ids[0], start=start,
         created_at__gte=recent,
     )
-    if client is not None:
-        return qs.filter(client=client).first()
-    twin_client = Client.objects.filter(
-        salon=member.salon, first_name=first, last_name=last,
-        phone=phone, created_at__gte=recent,
-    ).first()
-    if twin_client is None:
-        return None
-    return qs.filter(client=twin_client).first()
+    if client is None:
+        client = Client.objects.filter(
+            salon=member.salon, first_name=first, last_name=last,
+            phone=phone, created_at__gte=recent,
+        ).first()
+        if client is None:
+            return None
+    for candidate in qs.filter(client=client).order_by("-created_at", "-pk"):
+        extras = candidate.additional_services or []
+        if [candidate.service_id, *(line["service_id"] for line in extras)] == service_ids:
+            return candidate
+    return None
 
 
 def _do_create(payload):
@@ -3032,19 +3138,18 @@ def _do_create(payload):
     endpoint and the store's drain, so a booking is born under
     one law whichever door it arrives by.
 
-    One service, one stylist, one client — an existing client
-    by id, or a new client created from the name/phone the
-    desk typed. The end is the start plus the service's own
-    minutes; the name snapshot is stored verbatim, like an
-    import's. The book allows overlaps (lanes render them),
-    so no conflict can reject a booking the desk wants.
+    One appointment holds the ordered service lines for one stylist
+    and one client. The selected tier supplies phase lengths and the
+    sum sets the booking's end. The book allows desk overlaps.
 
     Returns (error, appointment, day); error is None on a
     birth. A payload carrying a store `ref` is replay-guarded:
     a twin born moments ago answers instead of a duplicate."""
+    if not isinstance(payload, dict):
+        return "bad payload", None, None
     try:
-        member_id = int(payload["staff_member_id"])
-        service_id = int(payload["service_id"])
+        member_id = _desk_booking_pk(payload["staff_member_id"])
+        service_ids = _desk_service_ids(payload)
         day = datetime.date.fromisoformat(str(payload["date"]))
         start_time = datetime.datetime.strptime(
             str(payload["time"]), "%H:%M"
@@ -3057,20 +3162,25 @@ def _do_create(payload):
     if member is None:
         return "no such stylist", None, None
     salon = member.salon
-    service = Service.objects.filter(
-        pk=service_id, category__salon=salon
-    ).first()
-    if service is None:
+    service_by_id = {
+        service.pk: service for service in Service.objects.filter(
+            pk__in=service_ids, category__salon=salon, active=True,
+        )
+    }
+    if len(service_by_id) != len(service_ids):
         return "no such service", None, None
+    services = [service_by_id[pk] for pk in service_ids]
     client = None
     if payload.get("client_id"):
         try:
             client = Client.objects.filter(
-                pk=int(payload["client_id"]), salon=salon
+                pk=_desk_booking_pk(payload["client_id"]), salon=salon
             ).first()
         except (TypeError, ValueError):
             client = None
     new_client = payload.get("new_client") or {}
+    if not isinstance(new_client, dict):
+        return "bad payload", None, None
     first = str(new_client.get("first_name", "")).strip()
     last = str(new_client.get("last_name", "")).strip()
     phone = str(new_client.get("phone", "")).strip()
@@ -3079,23 +3189,46 @@ def _do_create(payload):
     tz = _tz(salon)
     start = datetime.datetime.combine(day, start_time, tzinfo=tz)
     if payload.get("ref"):
-        twin = _create_twin(
-            member, service, start, client, first, last, phone
-        )
+        twin = _create_twin(member, service_ids, start, client, first, last, phone)
         if twin is not None:
             return None, twin, day
+    prices = {}
+    if member.staff_level_id is not None:
+        prices = {
+            price.service_id: price for price in ServicePrice.objects.filter(
+                service_id__in=service_ids, staff_level_id=member.staff_level_id,
+            )
+        }
+    lines = []
+    offset = 0
+    for service in services:
+        phases = _desk_booking_phases(service, prices.get(service.pk))
+        lines.append({
+            "service_id": service.pk, "service_name": service.name,
+            "minutes": sum(phases), "phases": list(phases), "offset_minutes": offset,
+        })
+        offset += sum(phases)
+    try:
+        end = start + datetime.timedelta(minutes=sum(line["minutes"] for line in lines))
+    except OverflowError:
+        return "the selected services are too long", None, None
+    if len(lines) > 1 and end.date() != day:
+        return "the selected services run past the booking day", None, None
     if client is None:
         client = Client.objects.create(
             salon=salon, first_name=first, last_name=last, phone=phone
         )
-    minutes = service.service_minutes or 60
+    if len(lines) > 1:
+        lines[1]["primary_phases"] = lines[0]["phases"]
+    primary = services[0]
     appt = Appointment.objects.create(
         client=client,
         staff_member=member,
-        service=service,
-        service_name=service.name,
+        service=primary,
+        service_name=primary.name,
+        additional_services=lines[1:],
         start=start,
-        end=start + datetime.timedelta(minutes=minutes),
+        end=end,
         status=Appointment.Status.BOOKED,
     )
     return None, appt, day
@@ -3255,7 +3388,9 @@ def _tile_entry(tile, tz, visit_of):
         "cat": tile["cat_key"],
         "is_new": tile["is_new"],
         "start_min": start.hour * 60 + start.minute,
-        "end_min": end.hour * 60 + end.minute,
+        "end_min": (end.date() - start.date()).days * 1440 + end.hour * 60 + end.minute,
+        "resize_min_minutes": tile["resize_min_minutes"],
+        "processing_windows": [[x["offset_minutes"], x["scheduled_minutes"]] for x in tile["segments"] if x["is_process"]],
         "status": tile["status"],
         "sale_state": tile["sale_state"],
         "amount": str(tile["_amount"]) if tile["_amount"] is not None else None,
@@ -3374,15 +3509,19 @@ def _pack_entry_for(salon, appt, tz, *, day_facts=None):
         if appt.service is not None and appt.service.category_id
         else ""
     )
+    phase_price = ServicePrice.objects.filter(service_id=appt.service_id, staff_level_id=appt.staff_member.staff_level_id).first() if appt.service_id and appt.staff_member.staff_level_id else None
+    segments = _phase_segments(appt, phase_price, start, end)
     return {
         "id": appt.pk,
         "staff_id": appt.staff_member_id,
         "client": client_name,
-        "service": appt.service.name if appt.service else appt.service_name,
+        "service": appointment_service_label(appt),
         "cat": slugify(category_name) or "misc",
         "is_new": is_new,
         "start_min": start.hour * 60 + start.minute,
-        "end_min": end.hour * 60 + end.minute,
+        "end_min": (end.date() - start.date()).days * 1440 + end.hour * 60 + end.minute,
+        "resize_min_minutes": _resize_minimum(appt),
+        "processing_windows": [[x["offset_minutes"], x["scheduled_minutes"]] for x in segments if x["is_process"]],
         "status": appt.status,
         "sale_state": sale_state_from(day_facts["sale_states"], appt),
         "amount": str(amount) if amount is not None else None,

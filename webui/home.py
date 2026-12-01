@@ -8,7 +8,7 @@ from django.shortcuts import render
 from django.utils import timezone
 
 from bookings.availability import _merge, _subtract, _tz
-from bookings.daybook import day_appointments, load_day_appointments
+from bookings.daybook import appointment_service_label, day_appointments, load_day_appointments
 from bookings.models import Appointment, Break, WaitlistEntry
 from checkout.cashup import compute_tender_totals
 from team.models import RosterPattern, ShiftOverride, StaffMember
@@ -78,7 +78,7 @@ def dashboard(request):
               .exclude(status__in=["cancelled", "no_show"]).values("client_id").annotate(first=Min("start")))
     arrivals = [{
         "id": r.pk, "name": str(r.client), "time": _fmt_time(r.start.astimezone(now.tzinfo).time()),
-        "service": r.service.name if r.service_id else r.service_name,
+        "service": appointment_service_label(r),
         "stylist": r.staff_member.display_name,
     } for r in rows if r.end > now and r.status in ("booked", "confirmed")]
     ctx.update(

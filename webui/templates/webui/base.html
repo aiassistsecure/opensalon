@@ -174,10 +174,15 @@
       </div>
     </div>
     <div class="book-field">
-      <label for="bkServiceSearch">Service</label>
-      <input type="search" id="bkServiceSearch" placeholder="Search services…" autocomplete="off">
-      <div class="book-results hidden" id="bkServiceResults"></div>
-      <div class="book-picked hidden" id="bkServicePicked"></div>
+      <label for="bkServiceSearch">Services</label>
+      <div class="book-service-search">
+        <input type="search" id="bkServiceSearch" placeholder="Search services…" autocomplete="off"
+               aria-describedby="bkServiceHint" aria-controls="bkServiceResults">
+        <div class="book-results hidden" id="bkServiceResults"></div>
+      </div>
+      <p class="book-service-hint" id="bkServiceHint">Add services in the order they’ll be performed.</p>
+      <ol class="book-service-picks hidden" id="bkServicePicked" aria-label="Selected services in booking order"></ol>
+      <p class="book-service-total" id="bkServiceTotal" role="status" aria-live="polite"></p>
     </div>
     <div class="book-grid">
       <div class="book-field"><label for="bkMember">Stylist</label><select id="bkMember"></select></div>
