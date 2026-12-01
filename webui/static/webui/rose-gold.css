@@ -84,3 +84,18 @@ html[data-finish="rose-gold"] {
 [data-finish="rose-gold"] .appt-block.st-finalized {--signal:#91cca9;}
 [data-finish="rose-gold"] .appt-block :is(.b-client,.b-price) {color:#fff2e9;}
 [data-finish="rose-gold"] .appt-block :is(.b-time,.b-service,.b-svc-inline) {color:#e3c6b9;}
+
+[data-finish="rose-gold"] #checkoutModal {
+  --till-panel: var(--raised);
+  --till-ink: var(--ink);
+  --till-caption: #dbc4ba;
+  --till-rule: #806158;
+  --till-key: #382b29;
+  --till-display: #100d0e;
+  --till-digits: #ffdcc8;
+}
+[data-finish="rose-gold"] #checkoutModal .co-tender .seg-item.active {
+  background: var(--rose);
+  color: #291916;
+  box-shadow: none;
+}

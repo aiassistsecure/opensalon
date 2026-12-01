@@ -2504,7 +2504,7 @@
   function coEl(id) { return document.getElementById(id); }
 
   function coMoney(n) {
-    return "$" + (Math.round(n * 100) / 100).toLocaleString("en-US", { maximumFractionDigits: 2 });
+    return "$" + (Math.round(n * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
   function coServiceLines(details) {
