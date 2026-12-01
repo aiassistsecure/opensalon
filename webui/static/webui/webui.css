@@ -1937,6 +1937,41 @@ body.side-collapsed .account-card { display: none; }
   overflow-y: auto;
   min-height: 0;
 }
+/* Keep each till surface and its ink paired when the workstation changes finish. */
+#checkoutModal {
+  --till-panel: #fffef9;
+  --till-ink: #25211f;
+  --till-caption: #665849;
+  --till-rule: #c5b7a8;
+  --till-key: #f6efe5;
+  --till-display: #203029;
+  --till-digits: #fff9eb;
+}
+#checkoutModal .co-panel {
+  background: var(--till-panel);
+  color: var(--till-ink);
+  border-color: var(--till-rule);
+}
+#checkoutModal :is(.co-panel-title, .book-field label, .co-performer > span,
+                   .book-noresults, .book-result span, .co-giftcard-info, .co-qty) {
+  color: var(--till-caption);
+}
+#checkoutModal input::placeholder { color: var(--till-caption); opacity: 1; }
+#checkoutModal :is(.co-tip-keys button, .co-step) {
+  background: var(--till-key);
+  color: var(--till-ink);
+  border-color: var(--till-rule);
+}
+#checkoutModal :is(.co-line, .co-related, .co-total) { border-color: var(--till-rule); }
+#checkoutModal .co-total-display {
+  background: var(--till-display);
+  color: var(--till-digits);
+}
+#checkoutModal :is(.co-total b, .co-line b, .co-receipt) {
+  font-family: ui-monospace, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+#checkoutModal .co-receipt { color: #29231f; background: #fffaf0; line-height: 1.5; }
 .co-panel .book-field { margin-bottom: 10px; }
 .co-panel-pay .book-actions { margin-top: 10px; }
 @media (max-width: 900px) {
