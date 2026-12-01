@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Launch Mint's copied embedded store from Windows Git Bash.
 set -euo pipefail
+SECONDS=0
 cd "$(dirname "$0")/.."
 app="$PWD"
 engine_rev=26b385fb8f2c1a1f337624db66156a349a588a2f
@@ -57,20 +58,64 @@ export NEDB_DATA_DIR="$(cygpath -w "$root")"
 export POSTGRES_DB=opensalon_mint OPENSALON_NEDB_EMBEDDED=1 NITRO_NEDB_HYDRATION=true
 export DJANGO_SETTINGS_MODULE=opensalon.settings
 unset OPENSALON_USE_SQLITE NEDB_SHARED_OPEN
+echo "Engine ready (+${SECONDS}s). Preparing static files..."
 "$py" manage.py collectstatic --noinput --verbosity 0
+export MINT_LAUNCH_PREP_SECONDS="$SECONDS"
+echo "Static files ready (+${SECONDS}s). Starting Django..."
 exec "$py" -u - <<'PY'
+import os
+import re
 from time import perf_counter
 from pathlib import Path
+
+launch = perf_counter() - int(os.environ["MINT_LAUNCH_PREP_SECONDS"])
 
 from opensalon.wsgi import application
 from django.db import connection
 from opensalon.backends.nedb.embedded import core_for, db_dir
-from waitress import serve
+from waitress import create_server
 
 cfg = connection.settings_dict
 print("Opening", Path(db_dir(cfg["NAME"], cfg)).resolve(), flush=True)
 started = perf_counter()
 core = core_for(cfg["NAME"], cfg)
-print(f"Store open in {perf_counter() - started:.2f}s. Daybook: http://127.0.0.1:8001/", flush=True)
-serve(application, host="127.0.0.1", port=8001)
+print(f"Store open in {perf_counter() - started:.2f}s (+{perf_counter() - launch:.2f}s)", flush=True)
+
+def timed_daybook(environ, start_response):
+    path = environ.get("PATH_INFO")
+    if path not in ("/", "/daybook/fragment/", "/daybook/pack/"):
+        return application(environ, start_response)
+    began = perf_counter()
+    queries = 0
+    sql_seconds = 0.0
+    slowest = 0.0
+    slowest_table = ""
+
+    def measure(execute, sql, params, many, context):
+        nonlocal queries, sql_seconds, slowest, slowest_table
+        tick = perf_counter()
+        try:
+            return execute(sql, params, many, context)
+        finally:
+            elapsed = perf_counter() - tick
+            queries += 1
+            sql_seconds += elapsed
+            if elapsed > slowest:
+                slowest = elapsed
+                table = re.search(r'\bFROM\s+"([a-zA-Z0-9_]+)"', sql, re.I)
+                slowest_table = table[1] if table else "unknown table"
+
+    def headers(status, values, exc_info=None):
+        elapsed = perf_counter() - began
+        print(f"{path} HTTP {status.split()[0]} in {elapsed:.2f}s; "
+              f"{queries} SQL calls, {sql_seconds:.2f}s total, {slowest:.2f}s longest ({slowest_table or 'no queries'})",
+              flush=True)
+        return start_response(status, values, exc_info)
+
+    with connection.execute_wrapper(measure):
+        return application(environ, headers)
+
+server = create_server(timed_daybook, host="127.0.0.1", port=8001)
+print(f"Listening at +{perf_counter() - launch:.2f}s: http://127.0.0.1:8001/", flush=True)
+server.run()
 PY

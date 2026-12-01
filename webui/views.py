@@ -50,7 +50,6 @@ from bookings.models import (
 from bookings.turns import (
     call_next,
     convert_to_appointment,
-    eligible_staff,
     next_up,
     taken_map,
     waiting_queue,
@@ -1116,7 +1115,10 @@ def _day_book_context(request, *, light=False, kit=None):
 
     turn_board = None
     if salon is not None and day == today and not light:
-        turn_board = _turn_board(salon, day, tz)
+        rostered = [col["member"] for col in staff if any(
+            band["_end"] > band["_start"] for band in col["bands"]
+        )]
+        turn_board = _turn_board(salon, day, tz, rostered)
 
     waitlist_panel = None
     if salon is not None and not light:
@@ -1205,7 +1207,7 @@ def _turn_actions_for(status):
     return actions
 
 
-def _turn_board(salon, day, tz):
+def _turn_board(salon, day, tz, rostered):
     """Today's FREE TURN board for ``salon``: queue, floor, rotation."""
 
     def row(entry):
@@ -1244,7 +1246,7 @@ def _turn_board(salon, day, tz):
     # count (and, inside next_up, a latest-row lookup) per member.
     taken = taken_map(salon, day)
     up = (
-        next_up(salon, day, service=head_service, taken=taken)
+        next_up(salon, day, service=head_service, taken=taken, rostered=rostered)
         if rotation_enabled
         else None
     )
@@ -1254,7 +1256,7 @@ def _turn_board(salon, day, tz):
             "taken": taken.get(member.pk, (0, None))[0],
             "is_next": up is not None and member.pk == up.pk,
         }
-        for member in eligible_staff(salon, day)
+        for member in rostered
     ]
     return {
         "waiting": [row(e) for e in waiting],

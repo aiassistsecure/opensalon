@@ -86,7 +86,7 @@ from team.capabilities import performer_ids
 _NEVER = datetime.min.replace(tzinfo=_dt_timezone.utc)
 
 
-def eligible_staff(salon, on_date, service=None):
+def eligible_staff(salon, on_date, service=None, *, rostered=None):
     """Members working ``on_date`` at ``salon``, capability-filtered.
 
     When ``service`` is given, only members who perform it (per the
@@ -95,11 +95,12 @@ def eligible_staff(salon, on_date, service=None):
     """
     if salon is None or on_date is None:
         return []
-    members = [
-        avail.staff_member
-        for avail in salon_roster(salon, on_date)
-        if avail.is_working
-    ]
+    members = rostered
+    if members is None:
+        members = [
+            avail.staff_member for avail in salon_roster(salon, on_date)
+            if avail.is_working
+        ]
     if service is not None:
         ids = performer_ids(salon, service)
         if ids is not None:
@@ -119,7 +120,7 @@ def _last_taken_at(salon, staff_member, on_date):
     return entry.created_at if entry else None
 
 
-def next_up(salon, on_date, service=None, taken=None):
+def next_up(salon, on_date, service=None, taken=None, *, rostered=None):
     """The member whose turn it is, or None when nobody is eligible.
 
     Fairness order: fewest turns taken today first; among equals,
@@ -130,7 +131,7 @@ def next_up(salon, on_date, service=None, taken=None):
     the day; without one the map is built here — either way the
     fairness facts cost one grouped pass, never a scan per member.
     """
-    members = eligible_staff(salon, on_date, service=service)
+    members = eligible_staff(salon, on_date, service=service, rostered=rostered)
     if not members:
         return None
     if taken is None:
