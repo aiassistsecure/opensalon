@@ -104,3 +104,45 @@ class GoDaddyCheckoutTests(WebuiTestBase):
         html = self.client.get(reverse("webui:daybook")).content.decode()
         self.assertIn('data-tender="godaddy"', html)
         self.assertIn("GoDaddy · Tap to Pay", html)
+
+    def test_switch_settles_existing_balance_once(self):
+        for method, hour in (("cash", 9), ("external", 12)):
+            with self.subTest(method=method):
+                appt = self._make_appt(hour, hour + 1)
+                ticket = self._post_checkout({
+                    "appointment_id": appt.pk, "method": "godaddy", "tip": "10",
+                }).json()
+                request = {"appointment_id": appt.pk, "method": method}
+                recovered = self._post_checkout(request).json()
+                self.assertEqual(recovered["sale_id"], ticket["sale_id"])
+                self.assertEqual(recovered["key_in_amount"], "$95")
+                request["switch_sale_id"] = ticket["sale_id"]
+                settled = self._post_checkout(request).json()
+                self.assertTrue(settled["ok"], settled)
+                sale = Sale.objects.get(pk=ticket["sale_id"])
+                self.assertEqual(sale.status, Sale.Status.COMPLETED)
+                payment = sale.payments.get()
+                self.assertEqual((payment.method, payment.status, payment.amount),
+                                 (method, Payment.Status.COMPLETED, Decimal("95")))
+                self.assertTrue(settled["receipt_text"])
+                self.assertFalse(self._post_checkout(request).json()["ok"])
+
+    def test_reconciled_charge_blocks_a_later_switch(self):
+        from unittest.mock import Mock
+        from checkout.godaddy import GoDaddyTransactionData, reconcile_godaddy
+
+        appt = self._make_appt()
+        ticket = self._post_checkout({"appointment_id": appt.pk, "method": "godaddy"}).json()
+        sale = Sale.objects.get(pk=ticket["sale_id"])
+        pending = sale.payments.get()
+        terminal = Mock()
+        terminal.list_transactions.return_value = [GoDaddyTransactionData(
+            transaction_id="paid-before-switch", type="SALE", status="COMPLETED",
+            amount=pending.amount, occurred_at=pending.created_at,
+        )]
+        reconcile_godaddy(self.salon, client=terminal)
+        declined = self._post_checkout({
+            "appointment_id": appt.pk, "method": "cash", "switch_sale_id": sale.pk,
+        })
+        self.assertFalse(declined.json()["ok"])
+        self.assertEqual(sale.payments.get().method, Payment.Method.GODADDY)

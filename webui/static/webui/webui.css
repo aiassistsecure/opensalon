@@ -2104,3 +2104,9 @@ body.page-daybook .day-head .kpi { min-width: 0; padding: 8px 10px; }
   }
   body.page-daybook .day-head .kpi { flex: 0 0 7.5rem; }
 }
+
+/* A parked ticket already owns its line items and adjustments. */
+#checkoutModal[data-pending] :is(.co-discount-entry, .co-performer select, .co-related, .co-step,
+                                 .co-panel-adjust, .co-panel-retail .book-field) { display: none; }
+#checkoutModal[data-recovered] :is(.co-panel-ticket, .co-panel-retail, .co-total) { display: none; }
+#checkoutModal[data-recovered] .co-panel-pay { grid-column: 1 / -1; }
