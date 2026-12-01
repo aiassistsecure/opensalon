@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import client_memory, views
 
 app_name = "webui"
 
@@ -49,6 +49,7 @@ urlpatterns = [
     path("daybook/note/", views.day_book_note, name="daybook_note"),
     path("price-book/", views.price_book, name="pricebook"),
     path("clients/", views.clients, name="clients"),
+    path("clients/<int:client_id>/memory/", client_memory.client_memory, name="client_memory"),
     path("team/", views.team, name="team"),
     path("roster/", views.roster_book, name="roster"),
     path("roster/apply/", views.roster_apply, name="roster_apply"),

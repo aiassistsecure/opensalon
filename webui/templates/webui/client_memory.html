@@ -1,0 +1,44 @@
+{% extends "webui/base.html" %}
+{% block title %}Client Memory — {{ client.first_name }} {{ client.last_name }}{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div>
+    <h1 class="page-title">{{ client.first_name }} {{ client.last_name }}</h1>
+    <p class="page-subtitle">Client Memory</p>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Formula history</h2>
+  {% if formula_history %}
+  <ul>
+    {% for entry in formula_history %}
+    <li>{{ entry.date }} — {{ entry.service_name }}{% if entry.category_name %} ({{ entry.category_name }}){% endif %}{% if entry.staff_name %} with {{ entry.staff_name }}{% endif %} — {{ entry.status_label }}{% for note in entry.notes %}<br>{{ note }}{% endfor %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p>No service history yet.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Retail purchase history</h2>
+  {% if retail_history %}
+  <ul>
+    {% for entry in retail_history %}
+    <li>{{ entry.date }} — {{ entry.product_name }} × {{ entry.quantity }} — ${{ entry.line_total }}</li>
+    {% endfor %}
+  </ul>
+  <p>{{ retail_count }} purchase{{ retail_count|pluralize }}, {{ retail_units }} item{{ retail_units|pluralize }}, ${{ retail_total }} total</p>
+  {% else %}<p>No retail purchases yet.</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Client record notes</h2>
+  {% if notes %}
+  <ul>
+    {% for note in notes %}
+    <li>{{ note.created_at }} — {{ note.body }}{% if note.author_name %} ({{ note.author_name }}){% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p>No record notes yet.</p>{% endif %}
+</section>
+{% endblock %}
