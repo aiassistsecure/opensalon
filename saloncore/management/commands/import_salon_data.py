@@ -447,6 +447,7 @@ from clients.models import (
 from messaging.models import Campaign, CampaignSend, ReminderSend
 from saloncore.dry_run import build_dry_run_reports
 from saloncore.models import (
+    Location,
     PriceChange,
     Resource,
     Salon,
@@ -466,7 +467,7 @@ from team.models import (
 )
 
 SECTIONS = (
-    "salons", "service_categories", "services", "staff_levels",
+    "salons", "locations", "service_categories", "services", "staff_levels",
     "service_prices", "resources", "service_resource_requirements",
     "clients", "client_notes", "staff_members",
     "staff_services",
@@ -495,7 +496,7 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
                      "membership_templates", "client_memberships",
                      "form_templates", "form_submissions",
                      "patch_test_records", "resources",
-                     "service_resource_requirements", "standing_series")
+                     "service_resource_requirements", "standing_series", "locations")
 
 # Every key the exporter emits (hence the importer may consume) per
 # section. Any other key in a record is unknown (TF-11).
@@ -515,7 +516,12 @@ KNOWN_KEYS = {
     "service_prices": {"id", "service_id", "staff_level_id", "amount",
                        "is_from", "apply_minutes", "processing_minutes",
                        "finishing_minutes", "active"},
-    "resources": {"id", "salon_id", "name", "kind", "capacity", "active"},
+    "locations": {"id", "salon_id", "name", "address_line1",
+                  "address_line2", "city", "region", "postal_code",
+                  "phone", "timezone", "is_active", "created_at",
+                  "updated_at"},
+    "resources": {"id", "salon_id", "name", "location_id", "kind",
+                  "capacity", "active"},
     "service_resource_requirements": {
         "id", "service_id", "service_external_id", "resource_id",
         "resource_name", "quantity"},
@@ -698,6 +704,7 @@ BOOL_FIELDS = {
     "services": ("active",),
     "staff_levels": ("active",),
     "service_prices": ("is_from", "active"),
+    "locations": ("is_active",),
     "resources": ("active",),
     "clients": ("active",),
     "staff_members": ("online_bookable", "active"),
@@ -759,7 +766,8 @@ _ID_FIELDS = {
     "services": ("id", "category_id", "external_id"),
     "staff_levels": ("id", "salon_id"),
     "service_prices": ("id", "service_id", "staff_level_id"),
-    "resources": ("id", "salon_id"),
+    "locations": ("id", "salon_id"),
+    "resources": ("id", "salon_id", "location_id"),
     "service_resource_requirements": (
         "id", "service_id", "service_external_id", "resource_id"),
     "clients": ("id", "salon_id", "external_id"),
@@ -1127,6 +1135,7 @@ def _validate(data):
         "services": ("id", "category_id", "name", "service_minutes"),
         "staff_levels": ("id", "salon_id", "name"),
         "service_prices": ("service_id", "staff_level_id", "amount"),
+        "locations": ("id", "salon_id", "name"),
         "resources": ("id", "salon_id", "name"),
         "service_resource_requirements": (
             "id", "service_id", "resource_id", "quantity"),
@@ -1258,9 +1267,14 @@ def _validate(data):
             raise CommandError(
                 f"Bad service_prices amount: {row.get('amount')!r}."
             ) from exc
+    location_ids = {row["id"] for row in data["locations"]}
+    for row in data["locations"]:
+        _check_ref(salon_ids, row["salon_id"], "salon")
     resource_ids = {row["id"] for row in data["resources"]}
     for row in data["resources"]:
         _check_ref(salon_ids, row["salon_id"], "salon")
+        if row.get("location_id") is not None:
+            _check_ref(location_ids, row["location_id"], "location")
     for row in data["service_resource_requirements"]:
         _check_ref(service_ids, row["service_id"], "service")
         _check_ref(resource_ids, row["resource_id"], "resource")
@@ -3420,6 +3434,39 @@ class Command(BaseCommand):
             ] = price_obj
         _flush_creates(ServicePrice, price_part.pending, bulk_ok)
 
+        location_part = _Partition()
+        for loc in Location.objects.filter(
+                salon_id__in=[s.pk for s in salons.values()]):
+            location_part.seed(
+                (loc.salon_id, loc.name), loc, {
+                    "address_line1": loc.address_line1,
+                    "address_line2": loc.address_line2,
+                    "city": loc.city, "region": loc.region,
+                    "postal_code": loc.postal_code,
+                    "phone": loc.phone, "timezone": loc.timezone,
+                    "is_active": loc.is_active})
+        locations = {}
+        total = len(data["locations"])
+        for seen, row in enumerate(data["locations"], 1):
+            tick(seen, total, "locations")
+            salon = _ref(salons, row["salon_id"], "salon")
+            defaults = {
+                "address_line1": row.get("address_line1", ""),
+                "address_line2": row.get("address_line2", ""),
+                "city": row.get("city", ""),
+                "region": row.get("region", ""),
+                "postal_code": row.get("postal_code", ""),
+                "phone": row.get("phone", ""),
+                "timezone": row.get("timezone", "UTC"),
+                "is_active": row["is_active"],
+            }
+            obj, _created = location_part.apply(
+                (salon.pk, row["name"]),
+                Location(salon=salon, name=row["name"], **defaults),
+                defaults)
+            locations[row["id"]] = obj
+        _flush_creates(Location, location_part.pending, bulk_ok)
+
         resource_part = _Partition()
         for resource in Resource.objects.filter(
                 salon_id__in=[s.pk for s in salons.values()]):
@@ -3427,7 +3474,8 @@ class Command(BaseCommand):
                 (resource.salon_id, resource.name), resource, {
                     "kind": resource.kind,
                     "capacity": resource.capacity,
-                    "active": resource.active})
+                    "active": resource.active,
+                    "location_id": resource.location_id})
         resources = {}
         total = len(data["resources"])
         for seen, row in enumerate(data["resources"], 1):
@@ -3437,6 +3485,9 @@ class Command(BaseCommand):
                 "kind": row.get("kind", "chair"),
                 "capacity": row.get("capacity", 1),
                 "active": row["active"],
+                "location_id": (
+                    _ref(locations, row["location_id"], "location").pk
+                    if row.get("location_id") is not None else None),
             }
             obj, _created = resource_part.apply(
                 (salon.pk, row["name"]),

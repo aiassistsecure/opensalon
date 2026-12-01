@@ -129,6 +129,7 @@ from messaging.campaign_send_detail import (
 from messaging.models import Campaign, CampaignSend, ReminderSend
 from messaging.send_export import export_sends
 from saloncore.models import (
+    Location,
     PriceChange,
     Resource,
     Salon,
@@ -174,6 +175,7 @@ YEAR_2026 = (date(2026, 1, 1), date(2026, 12, 31))
 #: records are asserted present in the bundle below -- rather
 #: than silently unaccounted.
 NO_STANDALONE = {
+    "locations",
     "resources",
     "service_resource_requirements",
     "form_templates",
@@ -346,9 +348,13 @@ class SalonDataParityTests(TestCase):
             ends_at=datetime(2027, 1, 1, 9, 0, tzinfo=UTC))
         # One seeded record per NO_STANDALONE section, so those
         # sections' bundle rows are verified present, not assumed.
+        self.location = Location.objects.create(
+            salon=self.salon, name="Main Street",
+            address_line1="1 Main St", phone="555-0199",
+            timezone="America/New_York")
         self.resource = Resource.objects.create(
             salon=self.salon, name="Chair 1", kind=Resource.Kind.CHAIR,
-            capacity=1)
+            capacity=1, location=self.location)
         self.requirement = ServiceResourceRequirement.objects.create(
             service=self.service, resource=self.resource, quantity=1)
         self.form_template = FormTemplate.objects.create(
@@ -365,6 +371,7 @@ class SalonDataParityTests(TestCase):
             cadence=StandingSeries.Cadence.WEEKLY, weekday=0,
             start_time=time(9, 0), start_date=date(2026, 11, 2))
         self.no_standalone_records = {
+            "locations": self.location,
             "resources": self.resource,
             "service_resource_requirements": self.requirement,
             "form_templates": self.form_template,
@@ -603,7 +610,7 @@ class SalonDataParityTests(TestCase):
 
     def test_every_bundle_section_is_accounted_for(self):
         sections = set(self.data) - {"counts"}
-        self.assertEqual(len(sections), 39)
+        self.assertEqual(len(sections), 40)
         covered = {spec[0] for spec in self.specs()}
         self.assertEqual(sections, covered | NO_STANDALONE)
         for section in sections:
@@ -654,6 +661,7 @@ class SalonDataParityTests(TestCase):
         # section that gains a standalone export must leave the
         # list and join specs() instead.
         self.assertEqual(NO_STANDALONE, {
+            "locations",
             "resources", "service_resource_requirements",
             "form_templates", "form_submissions",
             "patch_test_records", "standing_series"})

@@ -1006,7 +1006,7 @@ class ImportSalonDataDryRunTests(TestCase):
         reports = self.run_dry(fixture)
         self.assert_all_zero()
         self.assertEqual(set(reports), {
-            "salons", "service_categories", "services", "staff_levels",
+            "salons", "locations", "service_categories", "services", "staff_levels",
             "service_prices", "resources", "service_resource_requirements",
             "clients", "client_notes", "staff_members",
             "staff_services",

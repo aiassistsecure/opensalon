@@ -588,6 +588,41 @@ class PriceChange(models.Model):
         )
 
 
+class Location(models.Model):
+    """One physical location of a salon (ML-1 groundwork).
+
+    A salon may operate several locations. Location is the
+    scoping anchor for later multi-location work (see
+    docs/decisions/0007): new location-scoped models add a
+    nullable FK here instead of assuming one salon == one place.
+    Existing models are NOT retrofitted in ML-1, except Resource
+    (a physical thing that sits at one location).
+    """
+    salon = models.ForeignKey(
+        Salon, on_delete=models.CASCADE, related_name="locations")
+    name = models.CharField(max_length=120)
+    address_line1 = models.CharField(max_length=200, blank=True, default="")
+    address_line2 = models.CharField(max_length=200, blank=True, default="")
+    city = models.CharField(max_length=120, blank=True, default="")
+    region = models.CharField(max_length=120, blank=True, default="")
+    postal_code = models.CharField(max_length=20, blank=True, default="")
+    phone = models.CharField(max_length=32, blank=True, default="")
+    timezone = models.CharField(max_length=64, default="UTC")
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["salon", "name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["salon", "name"], name="uniq_location_name_per_salon"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
 class Resource(models.Model):
     """A bookable physical resource of a salon (RES-1).
 
@@ -606,6 +641,11 @@ class Resource(models.Model):
     salon = models.ForeignKey(
         Salon, on_delete=models.CASCADE, related_name="resources"
     )
+    # ML-1 scoping groundwork: a resource physically sits at one
+    # location; nullable so pre-location resources stay valid.
+    location = models.ForeignKey(
+        "Location", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="resources")
     name = models.CharField(max_length=120)
     kind = models.CharField(
         max_length=16, choices=Kind.choices, default=Kind.CHAIR)
