@@ -518,6 +518,8 @@ KNOWN_KEYS = {
                      "service_external_id", "service_name", "start",
                      "end", "status", "origin", "price_override",
                      "deposit_due_amount", "deposit_state",
+                     "corrective_of_id", "corrective_of_external_id",
+                     "recovery_promise",
                      "created_at", "updated_at", "payload"},
     "appointment_notes": {"id", "appointment_id", "body",
                           "author_name", "created_at"},
@@ -1241,6 +1243,15 @@ def _validate(data):
             _check_appt_ref(
                 service_ids, service_ext_ids, row.get("service_id"),
                 row.get("service_external_id"), "service")
+        # corrective_of is nullable like service: any ref present
+        # must resolve to another appointment in the same file.
+        if (row.get("corrective_of_id") is not None
+                or row.get("corrective_of_external_id")):
+            _check_appt_ref(
+                appointment_ids, appointment_ext_ids,
+                row.get("corrective_of_id"),
+                row.get("corrective_of_external_id"),
+                "corrective_of appointment")
         for field in ("start", "end"):
             _checked_datetime(
                 row[field], f"appointments {field} "
@@ -2344,7 +2355,9 @@ def _build_slice3_previews(data):
             "end": a.end, "status": a.status, "origin": a.origin,
             "price_override": a.price_override,
             "deposit_due_amount": a.deposit_due_amount,
-            "deposit_state": a.deposit_state, "payload": a.payload}
+            "deposit_state": a.deposit_state,
+            "recovery_promise": a.recovery_promise,
+            "payload": a.payload}
     for i, row in enumerate(data["appointments"]):
         client, staff, service, service_ok, start, end = (
             file_appt_parts(row))
@@ -2362,7 +2375,8 @@ def _build_slice3_previews(data):
                 if row.get("deposit_due_amount") is not None
                 else Decimal("0.00")),
             "deposit_state": row.get(
-                "deposit_state", Appointment.DepositState.NONE)}
+                "deposit_state", Appointment.DepositState.NONE),
+            "recovery_promise": row.get("recovery_promise", "")}
         if "payload" in row:
             defaults["payload"] = row["payload"]
         key = file_appt.get(str(row["id"]))
@@ -3457,6 +3471,7 @@ class Command(BaseCommand):
                 "price_override": appt.price_override,
                 "deposit_due_amount": appt.deposit_due_amount,
                 "deposit_state": appt.deposit_state,
+                "recovery_promise": appt.recovery_promise,
                 "payload": appt.payload}
             if appt.external_id:
                 appt_part.seed(("ext", appt.external_id), appt, state)
@@ -3504,6 +3519,7 @@ class Command(BaseCommand):
                 "deposit_state": row.get(
                     "deposit_state", Appointment.DepositState.NONE
                 ),
+                "recovery_promise": row.get("recovery_promise", ""),
             }
             if "payload" in row:
                 defaults["payload"] = row["payload"]
@@ -3531,6 +3547,23 @@ class Command(BaseCommand):
         _flush_creates(Appointment, appt_part.pending, bulk_ok)
         for obj, raw in restores:
             _restore_created_at(obj, raw)
+        # SR-1 second pass: corrective links point at other
+        # appointments in the same file, so they can only be set
+        # once every appointment exists. External id wins, the
+        # file-local id is the fallback (like other appt refs).
+        appts_by_ext = _by_external(data["appointments"], appointments)
+        for row in data["appointments"]:
+            if (row.get("corrective_of_id") is None
+                    and not row.get("corrective_of_external_id")):
+                continue
+            obj = appointments[row["id"]]
+            target = _resolve_appt_ref(
+                appointments, appts_by_ext, row,
+                "corrective_of_id", "corrective_of_external_id",
+                "corrective_of appointment")
+            if obj.corrective_of_id != target.pk:
+                obj.corrective_of = target
+                obj.save(update_fields=["corrective_of"])
 
         appt_note_part = _Partition()
         for note in AppointmentNote.objects.filter(

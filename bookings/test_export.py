@@ -385,6 +385,8 @@ class CompletenessTests(ExportTestCase):
         "price_override": ["price_override"],
         "deposit_due_amount": ["deposit_due_amount"],
         "deposit_state": ["deposit_state"],
+        "corrective_of": ["corrective_of_id"],
+        "recovery_promise": ["recovery_promise"],
         "payload": ["payload"],
         "created_at": ["created_at"],
         "updated_at": ["updated_at"],

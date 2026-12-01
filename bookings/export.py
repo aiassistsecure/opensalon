@@ -32,6 +32,10 @@ per appointment, with exactly :data:`EXPORT_FIELDNAMES` keys:
   obligation recorded on the booking (DEP-2), formatted like
   ``price`` / verbatim — the amount owed to hold the booking
   and its state, never money taken.
+- ``corrective_of_id``: pk of the original appointment this
+  visit corrects (SR-1), or ``None`` for ordinary appointments.
+- ``recovery_promise``: what the guest was promised for the
+  corrective visit, verbatim (blank when nothing was promised).
 - ``payload``: the whole source record preserved verbatim on the
   appointment (DYOR section 9), as stored.
 - ``service_name_snapshot``: the stored ``service_name`` snapshot,
@@ -136,6 +140,8 @@ EXPORT_FIELDNAMES = [
     "price_override",
     "deposit_due_amount",
     "deposit_state",
+    "corrective_of_id",
+    "recovery_promise",
     "payload",
     "service_name_snapshot",
     "created_at",
@@ -258,6 +264,8 @@ def export_appointments(salon, date_from, date_to=None, *,
             ),
             "deposit_due_amount": _money(appt.deposit_due_amount),
             "deposit_state": appt.deposit_state,
+            "corrective_of_id": appt.corrective_of_id,
+            "recovery_promise": appt.recovery_promise,
             "payload": (
                 dict(appt.payload) if isinstance(appt.payload, dict)
                 else appt.payload
