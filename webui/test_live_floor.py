@@ -53,7 +53,7 @@ class LiveFloorPollWiringTests(TestCase):
         # unchanged day answers {"changed": false} cheaply.
         self.assertIn('"/daybook/pack/?date="', self.poll)
         self.assertIn('"&stamp="', self.poll)
-        self.assertIn("fetch(url)", self.poll)
+        self.assertIn("fetch(url, { signal: controller.signal })", self.poll)
 
     def test_poll_interval_is_the_live_floor_cadence(self):
         self.assertIn("var LIVE_FLOOR_POLL_MS = 25000;", self.js)
@@ -204,7 +204,124 @@ class LiveFloorHiddenPauseTests(TestCase):
         self.assertIn("if (pollBusy || document.hidden) return;", poll)
 
 
+NAVIGATION_HARNESS = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const requests = {};
+const landed = [];
+const window = {location: {href: ''}};
+const hotCache = {};
+let currentDate = '2026-12-01';
+let navigationDate = null;
+let navigationTicket = 0;
+let navigationAbort = null;
+function fetchFragment(date, signal) {
+  return new Promise((resolve, reject) => { requests[date] = {resolve, reject, signal}; });
+}
+function swapTo(date) { currentDate = date; landed.push(date); }
+eval(src.slice(src.indexOf('function goTo(iso, push)'), src.indexOf('if (layoutEl && layoutEl.dataset.date')) +
+     '\nglobalThis.navigate = goTo;');
+
+async function main() {
+  navigate('2026-12-02', true);
+  navigate('2026-12-03', true);
+  assert.equal(requests['2026-12-02'].signal.aborted, true);
+  requests['2026-12-03'].resolve();
+  await new Promise(setImmediate);
+  requests['2026-12-02'].resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(landed, ['2026-12-03']);
+
+  navigate('2026-12-04', true);
+  navigate('2026-12-03', true);
+  assert.equal(requests['2026-12-04'].signal.aborted, true);
+  requests['2026-12-04'].reject(new Error('too late'));
+  await new Promise(setImmediate);
+  assert.equal(window.location.href, '');
+  assert.deepEqual(landed, ['2026-12-03']);
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+RAIL_REFRESH_HARNESS = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const src = fs.readFileSync(process.argv[2], 'utf8');
+const requests = [];
+const rendered = [];
+const document = {getElementById() { return null; }};
+let layoutEl = {dataset: {date: '2026-12-01', fragment: '/daybook/fragment/'}};
+let appointment = '1';
+const railEl = {getAttribute() { return appointment; }};
+let payloads = {existing: true};
+
+function fetch(url) {
+  return new Promise(resolve => {
+    requests.push({url, send(body) { resolve({ok: true, text: () => Promise.resolve(body)}); }});
+  });
+}
+
+class DOMParser {
+  parseFromString(body) {
+    return {getElementById(id) { return id === 'rail-data' ? {textContent: body} : null; }};
+  }
+}
+
+function renderRail(data) { rendered.push(data); }
+eval(src.slice(src.indexOf('var railRequest = 0;'), src.indexOf('function applyMove(')) +
+     '\nglobalThis.refresh = refreshRailData;');
+
+async function main() {
+  refresh('1');
+  assert.equal(requests[0].url, '/daybook/fragment/?date=2026-12-01');
+  layoutEl = {dataset: {date: '2026-12-02', fragment: '/daybook/fragment/'}};
+  requests[0].send('{"1":{"stale":true}}');
+  await new Promise(setImmediate);
+  assert.deepEqual(payloads, {existing: true});
+
+  refresh('1');
+  assert.equal(requests[1].url, '/daybook/fragment/?date=2026-12-02');
+  appointment = '2';
+  requests[1].send('{"1":{"fresh":true},"2":{"selected":true}}');
+  await new Promise(setImmediate);
+  assert.deepEqual(payloads, {'1': {fresh: true}, '2': {selected: true}});
+  assert.deepEqual(rendered, []);
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node not on this box")
+class LiveFloorDateNavigationTests(TestCase):
+    def run_harness(self, source):
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = Path(tmp) / "navigation.js"
+            harness.write_text(source, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(harness), str(STATIC / "webui.js")],
+                capture_output=True, text=True, timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_old_navigation_responses_do_not_paint_or_redirect(self):
+        self.run_harness(NAVIGATION_HARNESS)
+
+    def test_delayed_rail_response_respects_date_and_current_selection(self):
+        self.run_harness(RAIL_REFRESH_HARNESS)
+
+
 class LiveFloorPackEndpointTests(WebuiTestBase):
+    def test_fragment_payloads_are_part_of_the_swapped_layout(self):
+        result = self.client.get(
+            reverse("webui:daybook_fragment"), {"date": "2026-11-02"},
+        ).content.decode()
+        # The slot popup is a sibling of book-layout and is not replaced by swapTo.
+        popup = result.index('id="slotPop"')
+        for script in ('id="rail-data"', 'id="checkout-staff"'):
+            self.assertLess(result.index(script), popup)
+
     def test_the_stamp_contract_the_poll_relies_on(self):
         appt = Appointment.objects.create(
             client=self.person,

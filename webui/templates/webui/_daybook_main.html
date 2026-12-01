@@ -118,6 +118,8 @@
   </div>
 
   {% include "webui/_rail.html" %}
+  {{ rail_data|json_script:"rail-data" }}
+  {{ checkout_staff|json_script:"checkout-staff" }}
 </div>
 
 <div class="slotpop hidden" id="slotPop" role="dialog" aria-label="Open slot">
@@ -160,5 +162,3 @@
     </div>
   </div>
 </div>
-{{ rail_data|json_script:"rail-data" }}
-{{ checkout_staff|json_script:"checkout-staff" }}

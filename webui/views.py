@@ -43,7 +43,7 @@ from bookings.daybook import blocks_for_day as feed_blocks_for_day
 from bookings.daybook import (
     day_appointments, load_day_appointments, sale_state_from, sale_states_for_day,
 )
-from bookings.gaps import find_gaps
+from bookings.gaps import gaps_for_days
 from bookings.models import (
     Appointment, AppointmentNote, Break, TurnEntry, WaitlistEntry,
 )
@@ -375,11 +375,12 @@ def _gaps_strip(salon, members, today, tz):
     days = []
     total_count = 0
     total_value = Decimal("0")
+    gaps = gaps_for_days(salon, members, [today, today + datetime.timedelta(days=1)])
     for offset, label in ((0, "Today"), (1, "Tomorrow")):
         day = today + datetime.timedelta(days=offset)
         rows = []
         for member in members:
-            for gap in find_gaps(member, day):
+            for gap in gaps.get((member.pk, day), ()):
                 rows.append({
                     "staff_name": member.display_name,
                     "start": gap.start,
@@ -600,7 +601,7 @@ def _day_book_context(request, *, light=False, kit=None):
                 "price_overridden": item.price_override is not None,
             }
 
-        def rail_payload(appt):
+        def rail_payload(appt, block):
             visit = visits[appt.pk]
             stack, stack_minutes, stack_total = [], 0, Decimal("0")
             for item in visit:
@@ -626,8 +627,6 @@ def _day_book_context(request, *, light=False, kit=None):
                 ),
                 Decimal("0"),
             )
-            from bookings.patch_test import appointment_patch_test_flag
-            patch_flag = appointment_patch_test_flag(appt)
             return {
                 "id": appt.pk,
                 "history_url": reverse("webui:daybook_history", args=[appt.pk]),
@@ -693,8 +692,8 @@ def _day_book_context(request, *, light=False, kit=None):
                 "salon_name": salon.name,
                 "appt_notes": appt_notes.get(appt.pk, []),
                 "client_notes": client_notes.get(client.pk, []),
-                "patch_test_flag": patch_flag is not None,
-                "patch_test_label": patch_flag.label if patch_flag else "",
+                "patch_test_flag": block.patch_test_flag,
+                "patch_test_label": block.patch_test_label,
             }
 
         # The roster book's instance layer: an override rules its
@@ -782,7 +781,7 @@ def _day_book_context(request, *, light=False, kit=None):
                 else:
                     revenue += amount
                 if not light and appt is not None:
-                    rail_payloads[raw.appointment_id] = rail_payload(appt)
+                    rail_payloads[raw.appointment_id] = rail_payload(appt, raw)
                 segments = _phase_segments(
                     appt,
                     phase_prices.get(
@@ -1134,7 +1133,7 @@ def _day_book_context(request, *, light=False, kit=None):
     context = {
         "nav_key": "daybook",
         "day": day,
-        "sync_status": SyncStatus.card_for(salon),
+        "sync_status": SyncStatus.card_for(salon) if not light else None,
         "turn_board": turn_board,
         "waitlist_panel": waitlist_panel,
         "gaps_strip": gaps_strip,

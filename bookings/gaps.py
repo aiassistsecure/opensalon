@@ -32,6 +32,7 @@ neither source exists the estimate is honestly ``None`` rather
 than an invented number. Estimates are cent-quantized Decimals,
 never floats.
 """
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -39,7 +40,7 @@ from decimal import Decimal
 from bookings.availability import _merge, _subtract, _tz
 from bookings.models import Appointment, Break
 from saloncore.models import Service, ServicePrice
-from team.availability import roster_availability
+from team.models import RosterPattern, ShiftOverride
 
 __all__ = ["Gap", "find_gaps", "detect_gaps"]
 
@@ -81,55 +82,81 @@ class Gap:
         }
 
 
-def _resolved_price(appt):
-    """The appointment's price: desk override, else the book."""
-    if appt.price_override is not None:
-        return appt.price_override
-    if appt.service_id is None or appt.staff_member.staff_level_id is None:
-        return None
-    row = ServicePrice.objects.filter(
-        service_id=appt.service_id,
-        staff_level_id=appt.staff_member.staff_level_id,
-        active=True,
-    ).first()
-    return row.amount if row is not None else None
-
-
-def _day_rate(appointments):
-    """Value per minute from the day's counted appointments."""
-    total_value = Decimal("0")
-    total_minutes = 0
-    for appt in appointments:
-        minutes = (appt.end - appt.start) // timedelta(minutes=1)
-        if minutes <= 0:
-            continue
-        price = _resolved_price(appt)
-        if price is None:
-            continue
-        total_value += price
-        total_minutes += minutes
-    if total_minutes:
-        return total_value / total_minutes
-    return None
-
-
-def _salon_rate(salon):
-    """Fallback rate: salon-wide average price-book value/minute."""
-    total_value = Decimal("0")
-    total_minutes = 0
-    services = {
-        s.pk: s for s in Service.objects.filter(
-            category__salon=salon, active=True)
-    }
-    for row in ServicePrice.objects.filter(active=True):
-        service = services.get(row.service_id)
-        if service is None or not service.total_minutes:
-            continue
-        total_value += row.amount
-        total_minutes += service.total_minutes
-    if total_minutes:
-        return total_value / total_minutes
-    return None
+def gaps_for_days(salon, members, days, threshold_minutes=DEFAULT_THRESHOLD_MINUTES):
+    """Compute rostered gaps with bounded reads across all requested stylists."""
+    days = sorted(set(days))
+    members = [m for m in members if m.active]
+    if not members or not days:
+        return {}
+    tz = _tz(salon)
+    overrides = {(r.staff_member_id, r.date): r for r in
+                 ShiftOverride.objects.filter(staff_member__in=members, date__in=days)}
+    patterns = defaultdict(list)
+    for row in RosterPattern.objects.filter(
+        staff_member__in=members, active=True, weekday__in={day.weekday() for day in days}
+    ):
+        patterns[row.staff_member_id, row.weekday].append(row)
+    windows = {}
+    for member in members:
+        for day in days:
+            shifts = patterns[member.pk, day.weekday()]
+            override = overrides.get((member.pk, day))
+            if override is not None:
+                shifts = [] if override.is_off else [override]
+            if shifts:
+                windows[member.pk, day] = _merge([
+                    (datetime.combine(day, r.start_time, tz), datetime.combine(day, r.end_time, tz))
+                    for r in shifts
+                ])
+    if not windows:
+        return {}
+    start = datetime.combine(days[0], time.min, tz)
+    end = datetime.combine(days[-1] + timedelta(days=1), time.min, tz)
+    bounds = dict(staff_member_id__in={pk for pk, day in windows}, start__lt=end, end__gt=start)
+    busy = defaultdict(list)
+    appointments = defaultdict(list)
+    for appt in Appointment.objects.filter(**bounds).exclude(status__in=_NON_BLOCKING).order_by():
+        busy[appt.staff_member_id].append((appt.start, appt.end))
+        appointments[appt.staff_member_id].append(appt)
+    for pk, begin, finish in Break.objects.filter(**bounds).order_by().values_list("staff_member_id", "start", "end"):
+        busy[pk].append((begin, finish))
+    prices = {}
+    value, minutes = Decimal("0"), 0
+    services = {s.pk: s for s in Service.objects.filter(category__salon=salon).order_by()}
+    for service_id, level, amount in ServicePrice.objects.filter(
+            active=True, service_id__in=services).order_by().values_list("service_id", "staff_level_id", "amount"):
+        prices[service_id, level] = amount
+        service = services[service_id]
+        if service.active and service.total_minutes:
+            value += amount
+            minutes += service.total_minutes
+    fallback = value / minutes if minutes else None
+    by_id = {m.pk: m for m in members}
+    result = {}
+    for (pk, day), spans in windows.items():
+        member = by_id[pk]
+        free = _subtract(spans, _merge(busy[pk]))
+        day_start = datetime.combine(day, time.min, tz)
+        day_end = day_start + timedelta(days=1)
+        value, minutes = Decimal("0"), 0
+        for appt in appointments[pk]:
+            if appt.end <= day_start or appt.start >= day_end:
+                continue
+            duration = (appt.end - appt.start) // timedelta(minutes=1)
+            price = appt.price_override
+            if price is None:
+                price = prices.get((appt.service_id, member.staff_level_id))
+            if price is not None and duration > 0:
+                value += price
+                minutes += duration
+        rate = value / minutes if minutes else fallback
+        result[pk, day] = []
+        for begin, finish in free:
+            length = (finish - begin) // timedelta(minutes=1)
+            if length > 0 and length >= threshold_minutes:
+                estimate = (rate * length).quantize(_CENT) if rate is not None else None
+                result[pk, day].append(Gap(member, begin, finish, estimate))
+    return result
 
 
 def find_gaps(staff_member, day, threshold_minutes=DEFAULT_THRESHOLD_MINUTES):
@@ -157,47 +184,9 @@ def find_gaps(staff_member, day, threshold_minutes=DEFAULT_THRESHOLD_MINUTES):
     tz = _tz(salon)
     if isinstance(day, datetime):
         day = day.astimezone(tz).date() if day.tzinfo else day.date()
-    day_start = datetime.combine(day, time.min, tzinfo=tz)
-    day_end = day_start + timedelta(days=1)
-
-    roster = roster_availability(staff_member, day)
-    windows = [(i.start, i.end) for i in roster.intervals]
-    if not windows:
-        return []
-
-    appointments = list(
-        Appointment.objects.filter(
-            staff_member=staff_member,
-            start__lt=day_end, end__gt=day_start,
-        ).exclude(status__in=_NON_BLOCKING).order_by("start", "pk")
+    return gaps_for_days(salon, [staff_member], [day], threshold_minutes).get(
+        (staff_member.pk, day), []
     )
-    busy = [(a.start, a.end) for a in appointments]
-    busy += [
-        (b.start, b.end)
-        for b in Break.objects.filter(
-            staff_member=staff_member,
-            start__lt=day_end, end__gt=day_start,
-        )
-    ]
-
-    free = _subtract(_merge(windows), _merge(busy))
-    rate = _day_rate(appointments)
-    if rate is None:
-        rate = _salon_rate(salon)
-
-    gaps = []
-    for start, end in free:
-        minutes = (end - start) // timedelta(minutes=1)
-        if minutes <= 0 or minutes < threshold_minutes:
-            continue
-        value = None
-        if rate is not None:
-            value = (rate * minutes).quantize(_CENT)
-        gaps.append(Gap(
-            staff_member=staff_member, start=start, end=end,
-            estimated_value=value,
-        ))
-    return gaps
 
 
 def detect_gaps(staff_member, day, threshold_minutes=DEFAULT_THRESHOLD_MINUTES):

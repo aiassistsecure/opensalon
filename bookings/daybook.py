@@ -86,6 +86,7 @@ class AppointmentBlock:
     # none current on the day; reason is "missing"/"expired"/"".
     patch_test_flag: bool = False
     patch_test_reason: str = ""
+    patch_test_label: str = ""
 
 
 @dataclass(frozen=True)
@@ -296,6 +297,7 @@ def blocks_for_day(salon, day, appointments=None, *, members=None):
     )
     by_staff = {member.pk: [] for member in staff}
     for appt in appointments:
+        patch_flag = patch_flags.get(appt.pk)
         by_staff[appt.staff_member_id].append(AppointmentBlock(
             appointment_id=appt.pk,
             staff_member_id=appt.staff_member_id,
@@ -310,10 +312,9 @@ def blocks_for_day(salon, day, appointments=None, *, members=None):
             end=appt.end,
             status=appt.status,
             sale_state=_state_for(sale_states, appt),
-            patch_test_flag=appt.pk in patch_flags,
-            patch_test_reason=(
-                patch_flags[appt.pk].reason if appt.pk in patch_flags else ""
-            ),
+            patch_test_flag=patch_flag is not None,
+            patch_test_reason=patch_flag.reason if patch_flag else "",
+            patch_test_label=patch_flag.label if patch_flag else "",
         ))
     return [
         StaffDayColumn(
