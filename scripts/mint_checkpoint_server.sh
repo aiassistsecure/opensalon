@@ -5,6 +5,13 @@ SECONDS=0
 cd "$(dirname "$0")/.."
 app="$PWD"
 engine_rev=5a4fc4ddc17819f561f4e92c626b1c14ae58eb8c
+engine_repo=https://github.com/aiassistsecure/nedb.git
+upgrade=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--latest) upgrade=true ;;
+  *) echo "Usage: bash scripts/mint_checkpoint_server.sh [--latest]" >&2; exit 2 ;;
+esac
 checkpoint=opensalon_mint/checkpoints/native-live-v1.bin
 
 if [[ -n ${MINT_TEST_ROOT:-} ]]; then
@@ -28,6 +35,15 @@ py="$root/venv/Scripts/python.exe"
   echo "Missing test venv, indexes, or checkpoint in $root" >&2
   exit 1
 }
+selected="$root/checkpoint-launch/selected-revision"
+if [[ "$upgrade" == true ]]; then
+  remote_head="$(git ls-remote --exit-code "$engine_repo" HEAD)"
+  engine_rev="${remote_head%%$'\t'*}"
+  echo "NEDB remote HEAD: $engine_rev"
+elif [[ -f "$selected" ]]; then
+  engine_rev="$(cat "$selected")"
+fi
+[[ "$engine_rev" =~ ^[[:xdigit:]]{40}$ ]] || { echo "Invalid NEDB revision: $engine_rev" >&2; exit 1; }
 cache="$root/checkpoint-launch/$engine_rev"
 mkdir -p "$cache"
 fingerprint() {
@@ -41,7 +57,7 @@ if [[ -z "$current" || ! -s "$cache/installed.sha256" || "$current" != "$(cat "$
     git init -q "$cache/source"
   fi
   if ! git -C "$cache/source" cat-file -e "$engine_rev^{commit}" 2>/dev/null; then
-    git -C "$cache/source" fetch --depth 1 https://github.com/aiassistsecure/nedb.git "$engine_rev"
+    git -C "$cache/source" fetch --depth 1 "$engine_repo" "$engine_rev"
   fi
   git -C "$cache/source" checkout -q --detach "$engine_rev"
   bash "$cache/source/scripts/stage_maturin.sh"
@@ -58,6 +74,11 @@ if [[ -z "$current" || ! -s "$cache/installed.sha256" || "$current" != "$(cat "$
   current="$installed"
 fi
 
+if [[ "$upgrade" == true ]]; then
+  selection_tmp="$(mktemp "$selected.XXXXXX")"
+  echo "$engine_rev" > "$selection_tmp"
+  mv -f "$selection_tmp" "$selected"
+fi
 echo "Embedded NEDB revision $engine_rev | native SHA-256 $current"
 "$py" -c 'import nedb._native as n; from importlib.metadata import version; print("nedb-engine", version("nedb-engine"), "|", n.__file__)'
 
