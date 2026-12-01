@@ -1581,28 +1581,37 @@ def _do_move(anchor, member, start_minutes, tz):
     return snapped
 
 
+@transaction.atomic
+def _check_in_guest(appt):
+    """Record arrival for this guest's scheduled services on the salon-local day."""
+    if appt.status not in ("booked", "confirmed", "arrived"):
+        return f"cannot move {appt.status} to arrived"
+    salon = appt.staff_member.salon
+    tz = _tz(salon)
+    day = appt.start.astimezone(tz).date()
+    midnight = datetime.datetime.combine(day, datetime.time.min, tzinfo=tz)
+    members = list(StaffMember.objects.filter(salon=salon).values_list("pk", flat=True))
+    eligible = Appointment.objects.filter(
+        client_id=appt.client_id, staff_member_id__in=members, start__gte=midnight,
+        start__lt=midnight + datetime.timedelta(days=1), status__in=("booked", "confirmed"),
+    )
+    # Claim rows in a stable order. A retry or a second desk must not ping
+    # twice or roll a service that has already started back to 'arrived'.
+    for pk, member_id in list(eligible.order_by("pk").values_list("pk", "staff_member_id")):
+        if eligible.filter(pk=pk).update(status="arrived", updated_at=timezone.now()):
+            StaffNotification.objects.create(staff_member_id=member_id, appointment_id=pk, kind="arrived")
+    return None
+
+
 def _do_status(appt, target):
-    """The status transition itself, shared by the single-op
-    endpoint and the batch drain. The transition table is the
-    only law: returns an error string, or None after saving."""
+    if target == Appointment.Status.ARRIVED:
+        return _check_in_guest(appt)
     allowed = {s for s, _label, _p in _STATUS_ACTIONS.get(appt.status, [])}
     if target not in allowed:
         return f"cannot move {appt.status} to {target}"
-    previous = appt.status
     appt.status = target
     appt.updated_at = timezone.now()
     appt.save(update_fields=["status", "updated_at"])
-    # Check-in is its own moment, and it speaks: the moment a
-    # guest is checked in, the stylist's account is told their
-    # client has arrived. One ping per arrival — an undo and a
-    # fresh check-in is a new arrival, and pings again.
-    if target == Appointment.Status.ARRIVED and previous in (
-        Appointment.Status.BOOKED,
-        Appointment.Status.CONFIRMED,
-    ):
-        StaffNotification.objects.create(
-            staff_member=appt.staff_member, appointment=appt, kind="arrived"
-        )
     return None
 
 
