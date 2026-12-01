@@ -155,6 +155,14 @@ fully export. This is part 1 of that test — the core records only:
   and client; ``detail`` is free-form send detail exported
   verbatim, and ``sent_at`` as ISO-8601 with timezone via
   ``_dt``.
+- messaging: ReviewRequest (the post-checkout review request
+  tracking log, scoped through its sale's salon). Rows carry
+  the sale / appointment / client references as the internal
+  ``sale_id`` / ``appointment_id`` / ``client_id``;
+  ``review_url`` / ``review_rating`` are exported verbatim
+  (null/blank until a response is recorded), and ``sent_at``
+  / ``created_at`` as ISO-8601 with timezone via ``_dt``
+  (``sent_at`` is ``None`` unless the request was sent).
 - team: StaffNotification (a ping in one staff member's
   account inbox, e.g. a check-in arrival notice, scoped
   through its staff member's salon). Rows carry the staff
@@ -210,7 +218,7 @@ from clients.models import (
     FormTemplate,
     PatchTestRecord,
 )
-from messaging.models import Campaign, CampaignSend, ReminderSend
+from messaging.models import Campaign, CampaignSend, ReminderSend, ReviewRequest
 from saloncore.models import (
     Location,
     PriceChange,
@@ -391,6 +399,8 @@ class Command(BaseCommand):
         campaigns = Campaign.objects.filter(salon_id__in=salon_ids)
         campaign_sends = CampaignSend.objects.filter(
             campaign__salon_id__in=salon_ids)
+        review_requests = ReviewRequest.objects.filter(
+            sale__salon_id__in=salon_ids)
         staff_notifications = StaffNotification.objects.filter(
             staff_member_id__in=staff_ids
         ).select_related("staff_member", "appointment")
@@ -810,6 +820,18 @@ class Command(BaseCommand):
                     "detail": s.detail,
                 }
                 for s in campaign_sends
+            ],
+            "review_requests": [
+                {
+                    "id": r.id, "sale_id": r.sale_id,
+                    "appointment_id": r.appointment_id,
+                    "client_id": r.client_id, "channel": r.channel,
+                    "status": r.status, "sent_at": _dt(r.sent_at),
+                    "detail": r.detail, "review_url": r.review_url,
+                    "review_rating": r.review_rating,
+                    "created_at": _dt(r.created_at),
+                }
+                for r in review_requests
             ],
             "staff_notifications": [
                 {

@@ -181,3 +181,68 @@ class CampaignSend(StrictConstraints):
             campaign=campaign, client=client, channel=campaign.channel,
             status=cls.Status.SENT, sent_at=timezone.now(), detail=detail or "",
         )
+
+
+class ReviewRequest(StrictConstraints):
+    """One post-checkout review request for one sale on one channel.
+
+    Tracking for REP-1 (``messaging.review_requests``): exactly one
+    row per (sale, channel) — the unique constraint is the
+    idempotency key, so completing the same sale twice never sends
+    twice. Unlike ``ReminderSend`` (sent-only log), a row is also
+    written when nothing is sent: ``skipped_opt_out`` records that
+    the client's per-channel opt-in on ``clients.Client`` (the one
+    source of truth, never duplicated here) forbade the send, and
+    ``failed`` records a dispatch that did not go through.
+    ``review_url`` / ``review_rating`` stay null until a response
+    is recorded (REP-2's panel concern; no writer here).
+    """
+
+    class Channel(models.TextChoices):
+        EMAIL = "email", "Email"
+        SMS = "sms", "SMS"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        SENT = "sent", "Sent"
+        FAILED = "failed", "Failed"
+        SKIPPED_OPT_OUT = "skipped_opt_out", "Skipped (opt-out)"
+
+    sale = models.ForeignKey(
+        "checkout.Sale", on_delete=models.CASCADE,
+        related_name="review_requests",
+    )
+    appointment = models.ForeignKey(
+        Appointment, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="review_requests",
+    )
+    client = models.ForeignKey(
+        Client, on_delete=models.CASCADE, related_name="review_requests"
+    )
+    channel = models.CharField(max_length=20, choices=Channel.choices)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.QUEUED
+    )
+    sent_at = models.DateTimeField(null=True, blank=True)
+    # Free-form send detail: adapter reference for SMS, failure
+    # reason otherwise. Never a provider name or provider field.
+    detail = models.CharField(max_length=200, blank=True)
+    review_url = models.CharField(max_length=500, blank=True)
+    review_rating = models.PositiveSmallIntegerField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["sale", "channel"],
+                name="uniq_review_request_per_sale_channel",
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.channel} review request for sale "
+            f"{self.sale_id} ({self.status})"
+        )

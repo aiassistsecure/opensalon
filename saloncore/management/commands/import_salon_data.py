@@ -444,7 +444,7 @@ from clients.models import (
     FormTemplate,
     PatchTestRecord,
 )
-from messaging.models import Campaign, CampaignSend, ReminderSend
+from messaging.models import Campaign, CampaignSend, ReminderSend, ReviewRequest
 from saloncore.dry_run import build_dry_run_reports
 from saloncore.models import (
     Location,
@@ -476,7 +476,7 @@ SECTIONS = (
     "sales", "sale_items", "sale_payments", "stock_movements",
     "attendance_records", "price_changes", "refunds", "breaks", "cashups",
     "receipts", "reminder_sends", "campaigns", "campaign_sends",
-    "staff_notifications",
+    "review_requests", "staff_notifications",
     "packages", "client_packages", "package_redemptions",
     "membership_templates", "client_memberships",
     "form_templates", "form_submissions", "patch_test_records",
@@ -490,7 +490,7 @@ OPTIONAL_SECTIONS = ("products", "roster_patterns", "shift_overrides",
                      "stock_movements", "attendance_records",
                      "price_changes", "refunds", "breaks", "cashups",
                      "receipts", "reminder_sends", "campaigns",
-                     "campaign_sends", "staff_services",
+                     "campaign_sends", "review_requests", "staff_services",
                      "staff_notifications", "packages",
                      "client_packages", "package_redemptions",
                      "membership_templates", "client_memberships",
@@ -594,6 +594,9 @@ KNOWN_KEYS = {
                   "body", "status", "sent_at", "created_at", "updated_at"},
     "campaign_sends": {"id", "campaign_id", "client_id", "channel",
                        "status", "sent_at", "detail"},
+    "review_requests": {"id", "sale_id", "appointment_id", "client_id",
+                        "channel", "status", "sent_at", "detail",
+                        "review_url", "review_rating", "created_at"},
     "staff_notifications": {"id", "staff_member_id",
                             "staff_member_external_id",
                             "appointment_id",
@@ -808,6 +811,7 @@ _ID_FIELDS = {
     "reminder_sends": ("id", "appointment_id", "client_id"),
     "campaigns": ("id", "salon_id"),
     "campaign_sends": ("id", "campaign_id", "client_id"),
+    "review_requests": ("id", "sale_id", "appointment_id", "client_id"),
     "staff_notifications": ("id", "staff_member_id",
                             "staff_member_external_id",
                             "appointment_id",
@@ -1172,6 +1176,8 @@ def _validate(data):
                       "created_at"),
         "campaign_sends": ("id", "campaign_id", "client_id",
                            "channel", "sent_at"),
+        "review_requests": ("id", "sale_id", "client_id",
+                            "channel", "created_at"),
         "staff_notifications": ("id", "staff_member_id",
                                 "appointment_id", "kind",
                                 "created_at"),
@@ -1683,6 +1689,24 @@ def _validate(data):
         _checked_datetime(
             row["sent_at"], f"campaign_sends sent_at "
             f"record id {row.get('id')!r}")
+    for row in data["review_requests"]:
+        _check_ref(sale_ids, row["sale_id"], "sale")
+        _check_ref(client_ids, row["client_id"], "client")
+        if row.get("appointment_id") is not None:
+            _check_ref(appointment_ids, row["appointment_id"],
+                       "appointment")
+        if row["channel"] not in ReviewRequest.Channel.values:
+            raise CommandError(
+                f"Bad review_requests channel: {row['channel']!r}.")
+        if ("status" in row
+                and row["status"] not in ReviewRequest.Status.values):
+            raise CommandError(
+                f"Bad review_requests status: {row['status']!r}.")
+        if row.get("sent_at") is not None:
+            _checked_datetime(
+                row["sent_at"], f"review_requests sent_at "
+                f"record id {row.get('id')!r}")
+        _check_created_at(row, "review_requests")
     for row in data["staff_notifications"]:
         _check_appt_ref(
             staff_ids, staff_ext_ids, row.get("staff_member_id"),
@@ -4475,6 +4499,43 @@ class Command(BaseCommand):
         _flush_creates(CampaignSend, csend_part.pending, bulk_ok)
         for obj, raw in restores:
             _restore_sent_at(obj, raw)
+
+        rr_part = _Partition()
+        for rr in ReviewRequest.objects.filter(
+                sale_id__in=[v.pk for v in sales.values()]):
+            rr_part.seed((rr.sale_id, rr.channel), rr, {})
+        restores = []
+        total = len(data["review_requests"])
+        for seen, row in enumerate(data["review_requests"], 1):
+            tick(seen, total, "review_requests")
+            sent_at = (
+                _checked_datetime(row["sent_at"], "review_requests sent_at")
+                if row.get("sent_at") is not None else None)
+            # Tracking log: the natural key is the model's
+            # (sale, channel) unique constraint — a row already
+            # restored is returned untouched, never duplicated.
+            sale = _ref(sales, row["sale_id"], "sale")
+            client = _ref(clients, row["client_id"], "client")
+            appointment = (
+                _ref(appointments, row["appointment_id"], "appointment")
+                if row.get("appointment_id") is not None else None)
+            rr, created = rr_part.apply(
+                (sale.pk, row["channel"]),
+                ReviewRequest(
+                    sale=sale, client=client, appointment=appointment,
+                    channel=row["channel"],
+                    status=row.get("status", ReviewRequest.Status.QUEUED),
+                    sent_at=sent_at, detail=row.get("detail", ""),
+                    review_url=row.get("review_url", ""),
+                    review_rating=row.get("review_rating")),
+                {}, update=False)
+            if created:
+                restores.append((rr, row.get("sent_at"),
+                                 row.get("created_at")))
+        _flush_creates(ReviewRequest, rr_part.pending, bulk_ok)
+        for obj, raw_sent, raw_created in restores:
+            _restore_sent_at(obj, raw_sent)
+            _restore_created_at(obj, raw_created)
 
         appointments_by_ext = _by_external(data["appointments"],
                                            appointments)
