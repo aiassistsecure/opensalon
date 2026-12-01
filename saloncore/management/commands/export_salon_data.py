@@ -201,7 +201,9 @@ from checkout.models import (
     Cashup,
     ClientMembership,
     ClientPackage,
+    FeeReviewEntry,
     MembershipTemplate,
+    NoShowFeePolicy,
     Package,
     PackageRedemption,
     Payment,
@@ -431,6 +433,10 @@ class Command(BaseCommand):
         standing_series = StandingSeries.objects.filter(
             client_id__in=client_ids).select_related(
                 "client", "staff_member", "service")
+        noshow_fee_policies = NoShowFeePolicy.objects.filter(
+            salon_id__in=salon_ids)
+        fee_review_entries = FeeReviewEntry.objects.filter(
+            salon_id__in=salon_ids).select_related("client", "appointment")
 
         data = {
             "salons": [
@@ -945,6 +951,37 @@ class Command(BaseCommand):
                     "updated_at": _dt(r.updated_at),
                 }
                 for r in standing_series
+            ],
+            "noshow_fee_policies": [
+                {
+                    "id": p.id, "salon_id": p.salon_id,
+                    "no_show_enabled": p.no_show_enabled,
+                    "no_show_kind": p.no_show_kind,
+                    "no_show_value": str(p.no_show_value),
+                    "late_cancel_enabled": p.late_cancel_enabled,
+                    "late_cancel_kind": p.late_cancel_kind,
+                    "late_cancel_value": str(p.late_cancel_value),
+                    "late_cancel_cutoff_hours": p.late_cancel_cutoff_hours,
+                }
+                for p in noshow_fee_policies
+            ],
+            "fee_review_entries": [
+                {
+                    "id": e.id, "salon_id": e.salon_id,
+                    "client_id": e.client_id,
+                    "client_external_id": e.client.external_id,
+                    "appointment_id": e.appointment_id,
+                    "appointment_external_id": e.appointment.external_id,
+                    "fee_type": e.fee_type,
+                    "service_total": str(e.service_total),
+                    "proposed_amount": str(e.proposed_amount),
+                    "final_amount": (str(e.final_amount)
+                                     if e.final_amount is not None else None),
+                    "status": e.status, "decided_by": e.decided_by,
+                    "decided_at": _dt(e.decided_at),
+                    "created_at": _dt(e.created_at),
+                }
+                for e in fee_review_entries
             ],
             "patch_test_records": [
                 {

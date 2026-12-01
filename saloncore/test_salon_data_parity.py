@@ -90,6 +90,8 @@ from catalog.movement_export import export_movements
 from checkout.cashup_export import export_cashups
 from checkout.models import (
     Cashup,
+    FeeReviewEntry,
+    NoShowFeePolicy,
     ClientMembership,
     ClientPackage,
     MembershipTemplate,
@@ -183,6 +185,8 @@ NO_STANDALONE = {
     "form_submissions",
     "patch_test_records",
     "standing_series",
+    "noshow_fee_policies",
+    "fee_review_entries",
     "review_requests",
 }
 
@@ -372,11 +376,19 @@ class SalonDataParityTests(TestCase):
             service=self.service,
             cadence=StandingSeries.Cadence.WEEKLY, weekday=0,
             start_time=time(9, 0), start_date=date(2026, 11, 2))
+        self.fee_policy = NoShowFeePolicy.objects.create(
+            salon=self.salon, no_show_enabled=True)
+        self.fee_entry = FeeReviewEntry.objects.create(
+            salon=self.salon, client=self.client, appointment=self.appt,
+            fee_type=FeeReviewEntry.FeeType.NO_SHOW,
+            proposed_amount=Decimal("25.00"))
         self.review_request = ReviewRequest.objects.create(
             sale=self.sale, client=self.client, channel="email",
             status=ReviewRequest.Status.SENT,
             sent_at=datetime(2026, 10, 3, 12, 0, tzinfo=UTC))
         self.no_standalone_records = {
+            "noshow_fee_policies": self.fee_policy,
+            "fee_review_entries": self.fee_entry,
             "locations": self.location,
             "resources": self.resource,
             "service_resource_requirements": self.requirement,
@@ -617,7 +629,7 @@ class SalonDataParityTests(TestCase):
 
     def test_every_bundle_section_is_accounted_for(self):
         sections = set(self.data) - {"counts"}
-        self.assertEqual(len(sections), 41)
+        self.assertEqual(len(sections), 43)
         covered = {spec[0] for spec in self.specs()}
         self.assertEqual(sections, covered | NO_STANDALONE)
         for section in sections:
@@ -672,6 +684,7 @@ class SalonDataParityTests(TestCase):
             "resources", "service_resource_requirements",
             "form_templates", "form_submissions",
             "patch_test_records", "standing_series",
+            "noshow_fee_policies", "fee_review_entries",
             "review_requests"})
 
     def test_no_standalone_sections_export_their_seeded_records(self):
