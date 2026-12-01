@@ -168,8 +168,9 @@ YEAR_2026 = (date(2026, 1, 1), date(2026, 12, 31))
 #: Bundle sections with no standalone per-record counterpart,
 #: each listed with why: these sections were added by RES-1
 #: (resources, service_resource_requirements), DF-1
-#: (form_templates, form_submissions, patch_test_records) and
-#: SA-1 (standing_series); no standalone verbatim export exists
+#: (form_templates, form_submissions, patch_test_records),
+#: SA-1 (standing_series), ML-1 (locations) and REP-1
+#: (review_requests); no standalone verbatim export exists
 #: for any of them yet, so there is no second surface to pin
 #: against. They are accounted for here -- counted, and seeded
 #: records are asserted present in the bundle below -- rather
@@ -616,7 +617,7 @@ class SalonDataParityTests(TestCase):
 
     def test_every_bundle_section_is_accounted_for(self):
         sections = set(self.data) - {"counts"}
-        self.assertEqual(len(sections), 40)
+        self.assertEqual(len(sections), 41)
         covered = {spec[0] for spec in self.specs()}
         self.assertEqual(sections, covered | NO_STANDALONE)
         for section in sections:
