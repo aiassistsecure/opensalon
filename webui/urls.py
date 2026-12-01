@@ -1,11 +1,20 @@
 from django.urls import path
 
-from . import home, client_memory, modifications, rewind_views, views
+from . import client_memory, modifications, rewind_views, views
 
 app_name = "webui"
 
 urlpatterns = [
-    path("home/", home.dashboard, name="home"),
+    path(
+        "home/",
+        views.placeholder,
+        {
+            "nav_key": "home",
+            "title": "Home",
+            "lane_note": "The salon home screen arrives with a later lane.",
+        },
+        name="home",
+    ),
     path("", views.day_book, name="daybook"),
     path("daybook/rewind/", rewind_views.rewind_day_book, name="rewind"),
     path("daybook/rewind/restore/", rewind_views.rewind_restore_confirm, name="rewind_restore_confirm"),
@@ -54,6 +63,9 @@ urlpatterns = [
         views.insights_export,
         name="insights_export",
     ),
+    path("payroll/", views.payroll_page, name="payroll"),
+    path("payroll/export.csv", views.payroll_export_csv, name="payroll_export_csv"),
+    path("payroll/export.pdf", views.payroll_export_pdf, name="payroll_export_pdf"),
     path("pos/", views.pos, name="pos"),
     path("automations/", views.automations_page, name="automations"),
     path(

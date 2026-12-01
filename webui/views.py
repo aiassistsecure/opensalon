@@ -6043,6 +6043,303 @@ def insights_export(request, kind):
     return response
 
 
+PAYROLL_PRESETS = [
+    ("last_week", "Last week (Mon–Sat)"),
+    ("this_week", "This week (Mon–Sat)"),
+    ("custom", "Custom range"),
+]
+
+_PAYROLL_FLAG_LABELS = {
+    "no_tracked_days": "No tracked days",
+    "open_session": "Shift still open",
+    "revenue_without_tracked_time": "Revenue with no tracked time — review",
+}
+
+
+def _payroll_range(request, today):
+    """Resolve the payroll period from the query string.
+
+    Payroll runs on whole Mon–Sat weeks: ``last_week`` is the
+    most recent completed Mon–Sat week and ``this_week`` the
+    current one. ``custom`` reads ``start``/``end`` ISO dates
+    and falls back to last week when they don't parse. Ranges
+    are inclusive local dates, capped at a year like the other
+    reports.
+    """
+    preset = request.GET.get("preset", "last_week")
+    if preset not in dict(PAYROLL_PRESETS):
+        preset = "last_week"
+    monday = today - datetime.timedelta(days=today.weekday())
+    if preset == "this_week":
+        start, end = monday, monday + datetime.timedelta(days=5)
+    elif preset == "custom":
+        try:
+            start = datetime.date.fromisoformat(request.GET.get("start", ""))
+            end = datetime.date.fromisoformat(request.GET.get("end", ""))
+        except ValueError:
+            start = monday - datetime.timedelta(days=7)
+            end = monday - datetime.timedelta(days=2)
+    else:  # last_week
+        start = monday - datetime.timedelta(days=7)
+        end = monday - datetime.timedelta(days=2)
+    if end < start:
+        start, end = end, start
+    if (end - start).days > 365:
+        start = end - datetime.timedelta(days=365)
+    return start, end, preset
+
+
+def _pct_label(rate):
+    return f"{rate * 100:.2f}".rstrip("0").rstrip(".") + "%"
+
+
+def _payroll_context(request):
+    """The payroll run for the requested period, or None salon."""
+    from bookings.payroll_report import payroll_report
+
+    salon = _first_salon()
+    if salon is None:
+        return None, {}
+    tz = _tz(salon)
+    today = timezone.now().astimezone(tz).date()
+    start, end, preset = _payroll_range(request, today)
+    report = payroll_report(salon, start, end)
+    rows = []
+    for row in report.by_staff:
+        if row.basis == "commission":
+            basis_label = "Commission"
+            rate_label = _pct_label(row.commission_rate)
+        else:
+            basis_label = "Hourly"
+            rate_label = f"{_money_label(row.fallback_hourly_rate)}/hr"
+        rows.append(
+            {
+                "name": row.staff_name,
+                "days": row.days_worked,
+                "goal_label": _money_label(row.period_goal),
+                "revenue_label": _money_label(row.service_revenue),
+                "met_label": (
+                    "Met" if row.goal_met else
+                    "Missed" if row.goal_met is False else "—"
+                ),
+                "basis_label": basis_label,
+                "rate_label": rate_label,
+                "time_label": _duration_label(row.paid_work_minutes),
+                "pay_label": _money_label(row.pay_amount),
+                "flags_label": "; ".join(
+                    _PAYROLL_FLAG_LABELS.get(flag, flag) for flag in row.flags
+                ),
+            }
+        )
+    ctx = {
+        "salon": salon,
+        "report": report,
+        "rows": rows,
+        "range_start": start,
+        "range_end": end,
+        "preset": preset,
+        "presets": PAYROLL_PRESETS,
+        "export_query": f"preset=custom&start={start}&end={end}",
+        "total_pay_label": _money_label(report.total_pay),
+        "total_revenue_label": _money_label(report.total_service_revenue),
+        "unattributed_label": _money_label(
+            report.unattributed_service_revenue),
+        "has_unattributed": report.unattributed_service_revenue > 0,
+    }
+    return salon, ctx
+
+
+def payroll_page(request):
+    """Payroll — the goal-gated pay run for one period.
+
+    Every figure comes from bookings.payroll_report (Mark's
+    rule, 2026-11-30): service revenue at or over the period
+    goal — daily goal x min(days worked, 4) — pays commission
+    at the stylist's own rate; below goal pays the fallback
+    hourly rate on paid tracked time instead. Never both.
+
+    Tips are NOT in this run yet: core sales do not record
+    tips, so the page says so rather than showing a wrong
+    figure.
+    """
+    salon, ctx = _payroll_context(request)
+    ctx.update({"salon": salon, "nav_key": "payroll"})
+    return render(request, "webui/payroll.html", ctx)
+
+
+def payroll_export_csv(request):
+    """The payroll run as CSV — the engine's own export
+    (bookings.payroll_report_export), so the file can never
+    disagree with the page."""
+    from django.http import HttpResponse
+
+    from bookings.payroll_report_export import export_payroll_report_csv
+
+    salon = _first_salon()
+    if salon is None:
+        return redirect("webui:payroll")
+    tz = _tz(salon)
+    today = timezone.now().astimezone(tz).date()
+    start, end, _preset = _payroll_range(request, today)
+    response = HttpResponse(
+        export_payroll_report_csv(salon, start, end),
+        content_type="text/csv",
+    )
+    response["Content-Disposition"] = (
+        f'attachment; filename="payroll-{start}-to-{end}.csv"'
+    )
+    return response
+
+
+def payroll_export_pdf(request):
+    """The payroll run as a printable PDF (reportlab).
+
+    Same engine rows as the page and the CSV. The reportlab
+    import is lazy: a box that has not installed the package
+    yet gets a plain instruction instead of a broken page.
+    """
+    import io
+
+    from django.http import HttpResponse
+
+    from bookings.payroll_report import payroll_report
+
+    salon = _first_salon()
+    if salon is None:
+        return redirect("webui:payroll")
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import letter
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.lib.units import inch
+        from reportlab.platypus import (
+            Paragraph,
+            SimpleDocTemplate,
+            Spacer,
+            Table,
+            TableStyle,
+        )
+    except ImportError:
+        return HttpResponse(
+            "PDF export needs the reportlab package on this box: "
+            "pip install -r requirements.txt, then restart the server.",
+            status=503,
+            content_type="text/plain",
+        )
+    tz = _tz(salon)
+    today = timezone.now().astimezone(tz).date()
+    start, end, _preset = _payroll_range(request, today)
+    report = payroll_report(salon, start, end)
+
+    styles = getSampleStyleSheet()
+    small = styles["BodyText"]
+    small.fontSize = 8.5
+    small.leading = 10.5
+    header = [
+        "Stylist", "Days", "Period goal", "Services", "Goal",
+        "Basis", "Rate", "Time paid", "Pay", "Flags",
+    ]
+    data = [header]
+    for row in report.by_staff:
+        if row.basis == "commission":
+            basis_label = "Commission"
+            rate_label = _pct_label(row.commission_rate)
+        else:
+            basis_label = "Hourly"
+            rate_label = f"{_money_label(row.fallback_hourly_rate)}/hr"
+        data.append(
+            [
+                Paragraph(row.staff_name, small),
+                str(row.days_worked),
+                _money_label(row.period_goal),
+                _money_label(row.service_revenue),
+                "Met" if row.goal_met else
+                "Missed" if row.goal_met is False else "—",
+                basis_label,
+                rate_label,
+                _duration_label(row.paid_work_minutes),
+                _money_label(row.pay_amount),
+                Paragraph(
+                    "; ".join(
+                        _PAYROLL_FLAG_LABELS.get(flag, flag)
+                        for flag in row.flags
+                    ),
+                    small,
+                ),
+            ]
+        )
+    data.append(
+        [
+            "Totals", "", "",
+            _money_label(report.total_service_revenue),
+            "", "", "", "",
+            _money_label(report.total_pay),
+            "",
+        ]
+    )
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(
+        buffer, pagesize=letter,
+        leftMargin=0.6 * inch, rightMargin=0.6 * inch,
+        topMargin=0.6 * inch, bottomMargin=0.6 * inch,
+        title=f"Payroll {start} to {end}",
+    )
+    table = Table(
+        data,
+        colWidths=[
+            1.5 * inch, 0.4 * inch, 0.8 * inch, 0.8 * inch, 0.45 * inch,
+            0.8 * inch, 0.65 * inch, 0.6 * inch, 0.75 * inch, 0.95 * inch,
+        ],
+        repeatRows=1,
+    )
+    table.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+                ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#f4f1ea")),
+                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cccccc")),
+                ("ALIGN", (1, 0), (-2, -1), "RIGHT"),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ]
+        )
+    )
+    story = [
+        Paragraph(f"Payroll — {salon.name}", styles["Title"]),
+        Paragraph(f"{start:%B %d, %Y} to {end:%B %d, %Y}", styles["BodyText"]),
+        Spacer(1, 0.15 * inch),
+        table,
+    ]
+    if report.unattributed_service_revenue > 0:
+        story.append(Spacer(1, 0.12 * inch))
+        story.append(
+            Paragraph(
+                "Unattributed service revenue: "
+                f"{_money_label(report.unattributed_service_revenue)} — "
+                "completed sales no stylist could be credited for; "
+                "not included in anyone's pay.",
+                styles["BodyText"],
+            )
+        )
+    story.append(Spacer(1, 0.12 * inch))
+    story.append(
+        Paragraph(
+            "Tips are not included in this run: OpenSalon does not "
+            "record tips on sales yet.",
+            styles["BodyText"],
+        )
+    )
+    doc.build(story)
+    response = HttpResponse(buffer.getvalue(), content_type="application/pdf")
+    response["Content-Disposition"] = (
+        f'attachment; filename="payroll-{start}-to-{end}.pdf"'
+    )
+    return response
+
+
 def day_book_receipt_email(request):
     """Email a settled sale's receipt to the client.
 
