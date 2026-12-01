@@ -57,6 +57,7 @@ from bookings.turns import (
 )
 from clients.models import Client, ClientNote
 from saloncore.models import Salon, Service, ServiceCategory, ServicePrice, StaffLevel
+from webui.models import SyncStatus
 from team.models import (
     AttendanceRecord,
     RosterPattern,
@@ -1127,6 +1128,7 @@ def _day_book_context(request, *, light=False, kit=None):
     context = {
         "nav_key": "daybook",
         "day": day,
+        "sync_status": SyncStatus.card_for(salon),
         "turn_board": turn_board,
         "waitlist_panel": waitlist_panel,
         "gaps_strip": gaps_strip,
