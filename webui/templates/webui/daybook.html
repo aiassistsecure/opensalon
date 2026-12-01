@@ -4,10 +4,8 @@
 {% block content %}
 {% include "webui/_daybook_main.html" %}
 {% load static %}
-{% if user.is_staff and perms.bookings.change_appointment %}
 {% include "webui/_modifications.html" %}
 <script defer src="{% static 'webui/modifications.js' %}?v={{ asset_v }}"></script>
-{% endif %}
 <script defer src="{% static 'webui/daybook-resizer.js' %}?v={{ asset_v }}"></script>
 <script type="module" src="{% static 'webui/shadow.js' %}?v={{ asset_v }}"></script>
 {% endblock %}

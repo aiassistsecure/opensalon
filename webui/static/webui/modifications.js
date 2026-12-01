@@ -8,6 +8,7 @@
   const fields = form.elements;
   const summary = byId("modify-summary");
   const error = byId("modify-error");
+  const login = byId("modify-login");
   const close = byId("modify-close");
   const save = byId("modify-save");
   let appointment, action, opener, request, saving = false;
@@ -24,20 +25,36 @@
     if (!tray.hidden || saving) return;
     opener = tile;
     appointment = null;
-    menu.hidden = form.hidden = true;
+    form.hidden = login.hidden = true;
+    menu.hidden = false;
+    const choices = menu.querySelectorAll("button");
+    choices.forEach(button => { button.disabled = true; });
     summary.textContent = "Loading appointment…";
     error.textContent = "";
     byId("modify-title").textContent = "Modifications";
     dialog.showModal();
+    function offerLogin() {
+      summary.textContent = "Sign in with appointment change permission to edit, move, or cancel this booking.";
+      const target = new URL(login.getAttribute("href"), location.origin);
+      target.searchParams.set("next", location.pathname + location.search + "#modify-" + id);
+      login.href = target.href;
+      login.hidden = false;
+      login.focus();
+    }
+    if (dialog.dataset.canEdit !== "1") {
+      offerLogin();
+      return;
+    }
     request = new AbortController();
     try {
       const response = await fetch(dialog.dataset.url + "?id=" + encodeURIComponent(id),
         {signal: request.signal, cache: "no-store"});
+      if (response.status === 403) { offerLogin(); return; }
       const data = await response.json();
       if (!response.ok) throw new Error(data.error);
       appointment = data;
       summary.textContent = describe(data);
-      menu.hidden = false;
+      choices.forEach(button => { button.disabled = false; });
       menu.querySelector("button").focus();
     } catch (err) {
       if (err.name === "AbortError") return;
@@ -81,21 +98,27 @@
     const button = event.target.closest(".rail-modify");
     if (button) openMenu(button, button.closest("#detailRail").dataset.current);
   });
-  document.addEventListener("contextmenu", event => {
+  function openFromEvent(event) {
     const tile = tileFor(event);
-    if (!tile || !tray.hidden) return;
+    if (!tile) return;
     event.preventDefault();
+    if (dialog.open) return;
+    if (!tray.hidden) { byId("move-date").focus(); return; }
     openMenu(tile);
-  });
+  }
+  document.addEventListener("contextmenu", openFromEvent, true);
   document.addEventListener("keydown", event => {
     if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
-      const tile = tileFor(event);
-      if (!tile || !tray.hidden) return;
-      event.preventDefault();
-      openMenu(tile);
+      openFromEvent(event);
     }
     if (event.key === "Escape" && !dialog.open && !tray.hidden) discard();
   });
+  const resume = /^#modify-(\d+)$/.exec(location.hash);
+  if (resume && dialog.dataset.canEdit === "1") {
+    const tile = document.querySelector('.appt-block[data-appt="' + resume[1] + '"], .acard[data-appt="' + resume[1] + '"]');
+    history.replaceState(history.state, "", location.pathname + location.search);
+    if (tile) openMenu(tile);
+  }
   menu.addEventListener("click", event => {
     const choice = event.target.closest("[data-choice]")?.dataset.choice;
     if (!choice || !appointment) return;
