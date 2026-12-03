@@ -1,11 +1,12 @@
 # OpenSalon
 
-Free, open-source salon software. Own your book, your prices, your client
+Free, source-available salon software. Own your book, your prices, your client
 data, and your payment provider — because all of it was always yours.
 
 OpenSalon is the salon platform built by [Interchained](https://github.com/aiassistsecure)
-out of running a real salon on closed software. It is MIT licensed: download
-it, self-host it, run your salon on it, never pay anyone for the software.
+out of running a real salon on closed software. The source is open to read,
+download, and self-host: small salons run it free, and bigger ones pay once —
+never a subscription. See [Licensing](#licensing) below.
 
 ## Why OpenSalon exists
 
@@ -35,9 +36,10 @@ OpenSalon is built to be structurally incapable of all of that:
 
 One rule decides what is free and what is paid:
 
-> **If it runs on your box, it's MIT. If it runs on ours, it's paid.**
+> **If it runs on your box, the license is simple: free for a small salon,
+> a one-time license for a bigger one. If it runs on ours, it's a service.**
 
-The MIT core in this repository is a complete salon system: price book,
+The core in this repository is a complete salon system: price book,
 staff and levels, clients, appointment calendar, checkout and transactions,
 reporting, and your own self-hosted online booking page.
 
@@ -185,12 +187,32 @@ Decision records live in [docs/decisions/](docs/decisions/).
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Contributions are accepted under
-the MIT license, no CLA.
+the Business Source License 1.1, no CLA.
 
-## License and trademark
+## Licensing
 
-The code is MIT licensed — see [LICENSE](LICENSE).
+OpenSalon is source-available under the
+[Business Source License 1.1](LICENSE), licensed by INTERCHAINED LLC.
+The full legal text is the LICENSE file; in plain language:
 
-The OpenSalon name and logo are not part of that grant. See
-[TRADEMARK.md](TRADEMARK.md): you may fork the code freely, but a hosted
-fork offered to the public must use its own name.
+- **Free for small salons.** If your business takes in less than
+  $100,000 a year, production use is free — no permission to ask, no
+  fee. In practice that is suites and single-chair operators running
+  one book, which is who the free tier is for.
+- **One-time license above that line.** Businesses at $100,000 or more
+  in annual revenue need a commercial license from Interchained. It is
+  a one-time license — the software is never sold as a subscription.
+- **Services are separate.** Hosting and maintenance, when Interchained
+  provides them, are services, and they are the only recurring charges.
+  The license itself never renews, per seat or otherwise.
+- **It becomes open source.** On 2030-09-11 this code converts to the
+  Apache License 2.0, automatically, under the terms in the LICENSE.
+
+Versions released under the MIT License before 2026-12-03 stay MIT;
+that grant is irrevocable for those copies.
+
+## Trademark
+
+The OpenSalon name and logo are not part of the license grant. See
+[TRADEMARK.md](TRADEMARK.md): you may use the code under the LICENSE,
+but a hosted offering to the public must use its own name.
