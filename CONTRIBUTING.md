@@ -4,7 +4,8 @@ Thanks for helping build salon software that salons actually own.
 
 ## License of contributions
 
-Contributions are accepted under the MIT license (inbound = outbound).
+Contributions are accepted under the Business Source License 1.1
+(inbound = outbound).
 There is no CLA. By submitting a contribution you agree it is licensed
 under the repository's [LICENSE](LICENSE).
 
